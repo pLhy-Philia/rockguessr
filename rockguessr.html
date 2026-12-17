@@ -609,7 +609,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
   ));
   const $ = (sel, root) => (root || document).querySelector(sel);
-  const $ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
   const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', knowledge: '知识题', drill: '地科刷题', all: '全部', wrong: '错题本' };
@@ -800,7 +800,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
     </div>`;
   }
   function bindDifficultySeg(root, onChange) {
-    $('[data-diff]', root).forEach((btn) => {
+    $$('[data-diff]', root).forEach((btn) => {
       btn.addEventListener('click', () => {
         const v = btn.getAttribute('data-diff') === 'simple' ? 'simple' : 'hard';
         if (v === difficulty) return;
@@ -926,7 +926,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
       showHome();
     });
 
-    $('.menu-card', app).forEach((card) => {
+    $$('.menu-card', app).forEach((card) => {
       card.addEventListener('click', (e) => {
         if (e.target instanceof Element && e.target.closest('button, a')) return;
         openMode(card.dataset.mode);
@@ -939,15 +939,15 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
         }
       });
     });
-    $('[data-rank]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+    $$('[data-rank]', app).forEach((btn) => btn.addEventListener('click', (e) => {
       e.stopPropagation();
       showLeaderboard(btn.dataset.rank);
     }));
-    $('[data-rules]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+    $$('[data-rules]', app).forEach((btn) => btn.addEventListener('click', (e) => {
       e.stopPropagation();
       openTowerRulesModal();
     }));
-    $('[data-mode-link]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+    $$('[data-mode-link]', app).forEach((btn) => btn.addEventListener('click', (e) => {
       e.stopPropagation();
       openMode(btn.dataset.modeLink);
     }));
@@ -1221,7 +1221,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
       ${itemCreditHTML(q)}
       <div class="modal-actions">${actionHtml}</div>
     </div>`, { dismissible: false });
-    $('.modal-actions [data-act]', modal).forEach((btn) => {
+    $$('.modal-actions [data-act]', modal).forEach((btn) => {
       btn.addEventListener('click', () => {
         const i = Number(btn.getAttribute('data-act'));
         closeModal();
@@ -1373,7 +1373,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
         `<span class="opt-text">${esc(c.label)}</span>` +
         `</button>`
       )).join('')}</div>`;
-      const buttons = $('.option', container);
+      const buttons = $$('.option', container);
       let focus = 0;
       buttons.forEach((btn, i) => {
         btn.addEventListener('click', () => {
@@ -1405,7 +1405,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
           `<div class="img-holder">${im ? `<img src="${esc(imgSrc(im.src))}" alt="选项 ${LETTERS[i]}" draggable="false">` : '<span class="muted">无图</span>'}` +
           `<span class="opt-letter">${LETTERS[i]}</span></div></button>`;
       }).join('')}</div>`;
-      const buttons = $('.image-option', container);
+      const buttons = $$('.image-option', container);
       let focus = 0;
       buttons.forEach((btn, i) => {
         btn.addEventListener('click', () => {
@@ -1438,7 +1438,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
       )).join('')}</div>
       <div class="multi-actions"><button class="btn primary" id="tagSubmit" type="button" disabled>提交答案</button><span class="multi-note">不定项选择，选出所有正确项${keymap ? ' · 左右键勾选，确认键提交' : ''}</span></div>`;
       const submit = $('#tagSubmit', container);
-      const buttons = $('.tag-option', container);
+      const buttons = $$('.tag-option', container);
       let focus = 0;
       function updateSubmit() {
         submit.disabled = selected.size === 0;
@@ -1495,7 +1495,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
       const rootItems = BANK.items.filter((it) => it.treeRoot === rootId);
 
       function nodeName(id) { return (nodes[id] && nodes[id].name) || id; }
-      function currentButtons() { return $('.tree-node, .tree-leaf', $('#treeBody', container)); }
+      function currentButtons() { return $$('.tree-node, .tree-leaf', $('#treeBody', container)); }
 
       function goToNode(id) {
         treeState.current = id;
@@ -2057,13 +2057,13 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
     setView(html);
     bindPageBack();
     bindDifficultySeg(app, showTrainingSetup);
-    $('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
+    $$('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
       if (btn.disabled) return;
       prefs.category = btn.getAttribute('data-cat');
       saveTrainingPrefs(prefs);
       showTrainingSetup();
     }));
-    $('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
+    $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
       prefs.count = Number(btn.getAttribute('data-count'));
       saveTrainingPrefs(prefs);
       showTrainingSetup();
@@ -2264,13 +2264,13 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
     setView(html);
     bindPageBack();
     bindDifficultySeg(app, showDrillSetup);
-    $('[data-scope]', app).forEach((btn) => btn.addEventListener('click', () => {
+    $$('[data-scope]', app).forEach((btn) => btn.addEventListener('click', () => {
       if (btn.disabled) return;
       prefs.scope = btn.getAttribute('data-scope');
       saveDrillPrefs(prefs);
       showDrillSetup();
     }));
-    $('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
+    $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
       prefs.count = Number(btn.getAttribute('data-count'));
       saveDrillPrefs(prefs);
       showDrillSetup();
@@ -2529,7 +2529,7 @@ window.RG_IMAGE_MAP = {"images/m_f7f05cc28bfc.webp":"data:image/webp;base64,UklG
         ${options.map((o) => `<button class="choice" type="button" data-reward="${o.key}" ${o.disabled ? 'disabled' : ''}><span class="choice-title">${o.title}</span><span class="choice-sub">${o.sub}</span></button>`).join('')}
       </div>
     </div>`, { dismissible: false });
-    $('[data-reward]', modal).forEach((btn) => {
+    $$('[data-reward]', modal).forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
         const key = btn.getAttribute('data-reward');
