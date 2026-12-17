@@ -1,0 +1,2658 @@
+(function () {
+  'use strict';
+
+  const BANK = window.RG_BANK;
+  const CONFIG = window.RG_CONFIG || {};
+  const IMG_MAP = window.RG_IMAGE_MAP || {};
+  const IS_OFFLINE_BUILD = Object.keys(IMG_MAP).length > 0;
+  const app = document.getElementById('app');
+  const modal = document.getElementById('modal');
+
+  if (!BANK || !Array.isArray(BANK.items) || !Array.isArray(BANK.questions) || !BANK.tree) {
+    app.innerHTML = '<div class="boot">题库加载失败，请刷新页面。</div>';
+    return;
+  }
+
+  // ------------------------------------------------------------
+  // storage & small utilities
+  // ------------------------------------------------------------
+  const LS = (function () {
+    try {
+      const k = '__rg_storage_test__';
+      window.localStorage.setItem(k, '1');
+      window.localStorage.removeItem(k);
+      return window.localStorage;
+    } catch (e) {
+      const mem = {};
+      return {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null),
+        setItem: (k, v) => { mem[k] = String(v); },
+        removeItem: (k) => { delete mem[k]; },
+      };
+    }
+  })();
+
+  const K = {
+    difficulty: 'rg_difficulty_v1',
+    nickname: 'rg_nickname_v1',
+    stats: 'rg_stats_v1',
+    wrong: 'rg_wrong_v1',
+    daily: 'rg_daily_v1',
+    towerSave: 'rg_tower_save_v1',
+    towerBest: 'rg_tower_best_v1',
+    trainingPrefs: 'rg_training_prefs_v1',
+    knowledgeMode: 'rg_knowledge_mode_v1',
+    drillPrefs: 'rg_drill_prefs_v1',
+  };
+
+  function loadJson(key, fallback) {
+    try {
+      const raw = LS.getItem(key);
+      return raw == null ? fallback : JSON.parse(raw);
+    } catch (e) { return fallback; }
+  }
+  function saveJson(key, value) {
+    try { LS.setItem(key, JSON.stringify(value)); } catch (e) { /* private mode etc. */ }
+  }
+
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
+  const imgSrc = (src) => IMG_MAP[src] || src;
+  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', knowledge: '知识题', drill: '地科刷题', all: '全部', wrong: '错题本' };
+  const VARIANT_LABEL = {
+    id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
+    cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征',
+    tag: '多选标签', reverse: '看图挑图', phylum: '门', fossilClass: '纲', know: '知识题',
+  };
+
+  // ------------------------------------------------------------
+  // state & indexes
+  // ------------------------------------------------------------
+  let difficulty = loadJson(K.difficulty, 'hard') === 'simple' ? 'simple' : 'hard';
+  let knowledgeMode = loadJson(K.knowledgeMode, false) === true;
+  let nickname = String(loadJson(K.nickname, '') || '').trim().slice(0, 16);
+  let stats = loadStats();
+  let wrongBook = loadJson(K.wrong, []);
+  if (!Array.isArray(wrongBook)) wrongBook = [];
+  let dailyRecords = loadJson(K.daily, {});
+  if (!dailyRecords || typeof dailyRecords !== 'object') dailyRecords = {};
+  let towerBest = loadJson(K.towerBest, { bestFloor: 0 });
+  if (!towerBest || typeof towerBest !== 'object') towerBest = { bestFloor: 0 };
+
+  const itemsById = new Map(BANK.items.map((it) => [it.id, it]));
+  const questionsById = new Map(BANK.questions.map((q) => [q.id, q]));
+  const byBase = new Map();
+  for (const q of BANK.questions) {
+    if (!q.baseId) continue;
+    if (!byBase.has(q.baseId)) byBase.set(q.baseId, []);
+    byBase.get(q.baseId).push(q);
+  }
+  const baseInfo = new Map();
+  const catalog = { mineral: [], rock: [], structure: [], fossil: [], weather: [], meteorite: [], knowledge: [] };
+  for (const [baseId, list] of byBase) {
+    const item = itemsById.get(baseId);
+    const first = list[0];
+    const category = first.category || (item ? item.type : 'knowledge');
+    const info = {
+      id: baseId,
+      category,
+      item: item || null,
+      difficulty: item ? (item.difficulty || 2) : Math.max(...list.map((q) => q.difficulty || 2)),
+      name: item ? item.name : (first.topic ? '知识 · ' + first.topic : '知识题'),
+    };
+    baseInfo.set(baseId, info);
+    if (!catalog[category]) catalog[category] = [];
+    catalog[category].push(baseId);
+  }
+  for (const cat of Object.keys(catalog)) catalog[cat].sort((a, b) => a.localeCompare(b));
+
+  function loadStats() {
+    const s = loadJson(K.stats, null);
+    if (!s || typeof s !== 'object') return { total: 0, correct: 0, categories: {} };
+    return {
+      total: Number(s.total) || 0,
+      correct: Number(s.correct) || 0,
+      categories: s.categories && typeof s.categories === 'object' ? s.categories : {},
+    };
+  }
+  function saveStats() { saveJson(K.stats, stats); }
+  function validWrongQuestionIds() {
+    return wrongBook.filter((id) => {
+      const q = questionsById.get(id);
+      return q && (knowledgeMode || q.category !== 'knowledge');
+    });
+  }
+  function addWrong(qid) {
+    wrongBook = [qid, ...wrongBook.filter((x) => x !== qid)].slice(0, 300);
+    saveJson(K.wrong, wrongBook);
+  }
+  function removeWrong(qid) {
+    const n = wrongBook.filter((x) => x !== qid);
+    if (n.length !== wrongBook.length) {
+      wrongBook = n;
+      saveJson(K.wrong, wrongBook);
+    }
+  }
+  function recordAnswerStats(q, res) {
+    stats.total += 1;
+    if (res.perfect) stats.correct += 1;
+    const cat = q.category || 'fossil';
+    if (!stats.categories[cat]) stats.categories[cat] = { total: 0, correct: 0 };
+    stats.categories[cat].total += 1;
+    if (res.perfect) stats.categories[cat].correct += 1;
+    saveStats();
+    if (res.perfect) removeWrong(q.id);
+    else addWrong(q.id);
+  }
+
+  // ------------------------------------------------------------
+  // screen / modal plumbing
+  // ------------------------------------------------------------
+  let navToken = 0;
+  let cleanups = [];
+  let active = null;
+
+  function addCleanup(fn) { cleanups.push(fn); }
+  function clearCleanups() {
+    for (const fn of cleanups) {
+      try { fn(); } catch (e) { /* noop */ }
+    }
+    cleanups = [];
+  }
+  function setView(html) {
+    navToken += 1;
+    clearCleanups();
+    closeModal();
+    app.innerHTML = html;
+    window.scrollTo(0, 0);
+    return navToken;
+  }
+  function isCurrent(token) { return token === navToken; }
+
+  function openModal(html, opts) {
+    modal.innerHTML = html;
+    modal.dataset.dismissible = opts && opts.dismissible ? '1' : '0';
+    modal.hidden = false;
+    const card = $('.modal-card', modal);
+    if (card) card.scrollTop = 0;
+  }
+  function closeModal() {
+    if (!modal) return;
+    modal.hidden = true;
+    modal.innerHTML = '';
+    modal.dataset.dismissible = '0';
+  }
+
+  // one global handler for backdrop / close button inside modal
+  document.addEventListener('click', (e) => {
+    if (!modal || modal.hidden) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target === modal && modal.dataset.dismissible === '1') { closeModal(); return; }
+    if (target.closest('[data-modal-close]')) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal && !modal.hidden && modal.dataset.dismissible === '1') closeModal();
+  });
+
+  // ------------------------------------------------------------
+  // icons
+  // ------------------------------------------------------------
+  const ICONS = {
+    brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 19.5 9.2 7.2l3.1 5.2 1.9-3.1 6.3 10.2Z"/><path d="m9.2 7.2 1.6 5.3 2.1-1.2"/></svg>',
+    daily: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/><path d="M12 12.5v3.2l2 1.2"/></svg>',
+    tower: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21h16M6 21V10l6-6 6 6v11"/><path d="M9.5 21v-5h5v5M9 11h.01M15 11h.01M12 8.5V12"/></svg>',
+    duo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17.2" cy="9.2" r="2.4"/><path d="M17.2 14.2c2.4 0 4.2 1.7 4.2 4.2"/></svg>',
+    training: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5c3.2-.8 5.2-.3 8 1.5 2.8-1.8 4.8-2.3 8-1.5v13c-3.2-.8-5.2-.3-8 1.5-2.8-1.8-4.8-2.3-8-1.5Z"/><path d="M12 7v13M7 9.4h2M15 9.4h2"/></svg>',
+    stats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+    drill: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h11.5A2.5 2.5 0 0 1 19 7v13H7.5A2.5 2.5 0 0 1 5 17.5Z"/><path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H19M9 8h6M9 11.5h4"/></svg>',
+  };
+
+  function brandHTML() {
+    return `<div class="brand"><span class="brand-mark">${ICONS.brand}</span><span class="brand-copy"><span class="brand-title">RockGuessr</span><span class="brand-sub">地球科学看图猜谜 · 训练场</span></span></div>`;
+  }
+  function homeTopbarHTML() {
+    return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="text-btn" id="btnStats" type="button">我的记录</button><button class="text-btn" id="btnCredits" type="button">图片来源</button></div></header>`;
+  }
+  function footHTML() {
+    const c = BANK.counts || {};
+    return `<footer class="home-foot">
+      <span>图像母题 ${fmt(c.specimens)}</span><span class="dot"></span>
+      <span>古生物母题 ${fmt(c.fossils)}</span><span class="dot"></span>
+      <span>大气母题 ${fmt(c.weather)}</span><span class="dot"></span>
+      <span>知识题 ${fmt(c.knowledge)}</span><span class="dot"></span>
+      <span>派生题 ${fmt(c.questions)}</span><span class="dot"></span>
+      <span>陨石 ${fmt(c.meteorites)}</span><span class="dot"></span>
+      <span>题图 ${fmt(c.images)}</span><span class="dot"></span>
+      <a href="#" id="footCredits">图片来源与许可</a><span class="dot"></span>
+      ${IS_OFFLINE_BUILD ? '' : '<a href="rockguessr.html">单文件 HTML</a><span class="dot"></span>'}
+      <span>题库 ${esc(BANK.version)}</span>
+    </footer>`;
+  }
+
+  // ------------------------------------------------------------
+  // difficulty switch
+  // ------------------------------------------------------------
+  function diffLabel(d) {
+    return (d || difficulty) === 'simple' ? '简单版 · 10 选 1' : '困难版 · 分类树';
+  }
+  function diffShort(d) {
+    return (d || difficulty) === 'simple' ? '简单版' : '困难版';
+  }
+  function difficultySegHTML() {
+    return `<div class="diff-seg" role="group" aria-label="难度">
+      <button class="diff-btn ${difficulty === 'simple' ? 'active' : ''}" type="button" data-diff="simple">简单版 10 选 1</button>
+      <button class="diff-btn ${difficulty === 'hard' ? 'active' : ''}" type="button" data-diff="hard">困难版 分类树</button>
+    </div>`;
+  }
+  function bindDifficultySeg(root, onChange) {
+    $$('[data-diff]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = btn.getAttribute('data-diff') === 'simple' ? 'simple' : 'hard';
+        if (v === difficulty) return;
+        difficulty = v;
+        saveJson(K.difficulty, v);
+        if (onChange) onChange();
+      });
+    });
+  }
+
+  // ------------------------------------------------------------
+  // home
+  // ------------------------------------------------------------
+  function homeHTML() {
+    const c = BANK.counts || {};
+    const today = todayStr();
+    const dailyDone = dailyRecords[today];
+    const save = loadTowerSave();
+    const wrongN = validWrongQuestionIds().length;
+    return `${homeTopbarHTML()}
+    <section class="home-hero">
+      <div>
+        <div class="eyebrow">ROCKGUESSR · EARTH SCIENCE TRAINING</div>
+        <h1 class="home-title">看图识地球，<br>认出身边的<em>世界</em>。</h1>
+        <p class="home-sub">从矿物、岩石、地质构造、古生物化石，到云和天气现象，再到陨石，都用真实照片出题。既要猜得中，也要说得清为什么。想刷 CESO 风格的知识题，就打开下面的知识题模式。</p>
+      </div>
+      <aside class="hero-card" aria-label="题库库存">
+        <h3>题库库存</h3>
+        <div class="hero-counts">
+          <div><b>${fmt(c.specimens)}</b><span>图像母题</span></div>
+          <div><b>${fmt(c.fossils)}</b><span>古生物母题</span></div>
+          <div><b>${fmt(c.weather)}</b><span>大气母题</span></div>
+          <div><b>${fmt(c.knowledge)}</b><span>知识题（可选）</span></div>
+          <div><b>${fmt(c.questions)}</b><span>派生题目</span></div>
+          <div><b>${fmt(c.images)}</b><span>题图总数</span></div>
+        </div>
+      </aside>
+    </section>
+    <section class="difficulty-panel">
+      <div><span class="diff-label">双人同屏 / 训练场难度</span><span class="hint">每日挑战与无限爬塔固定为困难版</span></div>
+      ${difficultySegHTML()}
+    </section>
+    <section class="knowledge-panel">
+      <label class="knowledge-toggle" for="knowledgeToggle">
+        <input type="checkbox" id="knowledgeToggle" ${knowledgeMode ? 'checked' : ''}>
+        <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
+        <span class="knowledge-copy">
+          <b>知识题模式（刷题）</b>
+          <span>${knowledgeMode ? '已开启：训练场和“地科刷题”会出现知识题；每日、爬塔、双人仍只出带图题。' : '默认关闭：所有模式只出带图题。勾选后解锁“地科刷题”，训练场也会加入知识题。'}</span>
+        </span>
+      </label>
+    </section>
+    <main class="menu-grid">
+      <div class="menu-card wide" role="button" tabindex="0" data-mode="daily">
+        <div class="card-top"><span class="card-icon">${ICONS.daily}</span><span class="card-tag">固定困难 · 分类树</span></div>
+        <div class="card-title">每日挑战</div>
+        <div class="card-sub">每天 6 题，所有人同一套题。答得越快，时间系数越高。</div>
+        <div class="card-bottom">
+          <span class="card-note">${dailyDone ? '今日已完成 · ' + fmt(dailyDone.score) + ' 分' : '每天 6 题'}</span>
+          <span class="spacer"></span>
+          <button class="mini-btn" type="button" data-rank="daily">每日排名</button>
+        </div>
+      </div>
+      ${knowledgeMode ? `<div class="menu-card wide drill-card" role="button" tabindex="0" data-mode="drill">
+        <div class="card-top"><span class="card-icon">${ICONS.drill}</span><span class="card-tag">知识题模式 · 已开启</span></div>
+        <div class="card-title">地科刷题</div>
+        <div class="card-sub">CESO 风格的地球科学知识题。可以只刷知识题，也可以把知识题和图像题混在一起练；答完立刻看解析。</div>
+        <div class="card-bottom">
+          <span class="card-note">知识题 ${fmt(c.knowledge)} 道 · 可选专项或混合</span>
+          <span class="spacer"></span>
+          <span class="card-note">仅知识题模式开启时出现</span>
+        </div>
+      </div>` : ''}
+      <div class="menu-card" role="button" tabindex="0" data-mode="tower">
+        <div class="card-top"><span class="card-icon">${ICONS.tower}</span><span class="card-tag">固定困难 · 分类树</span></div>
+        <div class="card-title">无限爬塔</div>
+        <div class="card-sub">1500 点生命，答得低于目标就掉血；每 5 层选一次奖励。</div>
+        <div class="card-bottom">
+          <span class="card-note">${save ? '继续：第 ' + fmt(save.floor) + ' 层' : '每 5 层奖励'}</span>
+          <span class="spacer"></span>
+          <button class="mini-btn" type="button" data-rules="tower">规则</button>
+          <button class="mini-btn" type="button" data-rank="tower">爬塔榜</button>
+        </div>
+      </div>
+      <div class="menu-card" role="button" tabindex="0" data-mode="duo">
+        <div class="card-top"><span class="card-icon">${ICONS.duo}</span><span class="card-tag">${esc(diffShort())} · 6 题</span></div>
+        <div class="card-title">双人同屏</div>
+        <div class="card-sub">一块屏幕，两边各自作答。分数差会变成伤害，血量先归零者败。</div>
+        <div class="card-bottom">
+          <span class="card-note">适合课堂与朋友对战</span>
+          <span class="spacer"></span>
+          <button class="mini-btn" type="button" data-mode-link="duo">规则</button>
+        </div>
+      </div>
+      <div class="menu-card wide" role="button" tabindex="0" data-mode="training">
+        <div class="card-top"><span class="card-icon">${ICONS.training}</span><span class="card-tag">无时间压力</span></div>
+        <div class="card-title">训练场</div>
+        <div class="card-sub">按矿物、岩石、地质构造、古生物、大气与天气、陨石专项练习，每次 10–30 题，答完马上看解析。${knowledgeMode ? '知识题模式已开启，训练场也会出现知识题。' : ''}</div>
+        <div class="card-bottom">
+          <span class="card-note">${wrongN ? '错题本有 ' + fmt(wrongN) + ' 道可以重练' : '错题会自动进错题本'}</span>
+          <span class="spacer"></span>
+          <span class="card-note">当前：${esc(diffShort())}</span>
+        </div>
+      </div>
+    </main>
+    ${footHTML()}`;
+  }
+
+  function bindHome() {
+    const statsBtn = $('#btnStats');
+    if (statsBtn) statsBtn.addEventListener('click', openStatsModal);
+    const creditsBtn = $('#btnCredits');
+    if (creditsBtn) creditsBtn.addEventListener('click', openCreditsModal);
+    const footCredits = $('#footCredits');
+    if (footCredits) footCredits.addEventListener('click', (e) => { e.preventDefault(); openCreditsModal(); });
+
+    bindDifficultySeg(app, showHome);
+
+    const knowledgeToggle = $('#knowledgeToggle');
+    if (knowledgeToggle) knowledgeToggle.addEventListener('change', () => {
+      knowledgeMode = !!knowledgeToggle.checked;
+      saveJson(K.knowledgeMode, knowledgeMode);
+      showHome();
+    });
+
+    $$('.menu-card', app).forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('button, a')) return;
+        openMode(card.dataset.mode);
+      });
+      card.addEventListener('keydown', (e) => {
+        if (e.target !== card) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openMode(card.dataset.mode);
+        }
+      });
+    });
+    $$('[data-rank]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showLeaderboard(btn.dataset.rank);
+    }));
+    $$('[data-rules]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openTowerRulesModal();
+    }));
+    $$('[data-mode-link]', app).forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMode(btn.dataset.modeLink);
+    }));
+  }
+
+  function openMode(mode) {
+    if (mode === 'daily') showDailyIntro();
+    else if (mode === 'tower') showTowerIntro();
+    else if (mode === 'duo') showDuoIntro();
+    else if (mode === 'training') showTrainingSetup();
+    else if (mode === 'drill') showDrillSetup();
+  }
+
+  function showHome() {
+    active = null;
+    setView(homeHTML());
+    bindHome();
+  }
+
+  // ------------------------------------------------------------
+  // simple date / formatting
+  // ------------------------------------------------------------
+  function todayStr() {
+    const now = new Date(Date.now() + 8 * 3600 * 1000);
+    return now.toISOString().slice(0, 10);
+  }
+  function dateLabel(day) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day || '')) return day || '';
+    return `${Number(day.slice(0, 4))} 年 ${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
+  }
+  function fmtSeconds(ms) {
+    return Math.max(0, Math.round(Number(ms || 0) / 1000)) + 's';
+  }
+  function fmtDuration(ms) {
+    const s = Math.max(0, Number(ms || 0) / 1000);
+    if (s < 60) return s.toFixed(1) + ' 秒';
+    const m = Math.floor(s / 60);
+    return m + ' 分 ' + Math.round(s - m * 60) + ' 秒';
+  }
+  function timeFactor(ms, diff) {
+    const full = diff === 'simple' ? 5000 : 25000;
+    const half = diff === 'simple' ? 30000 : 60000;
+    if (ms <= full) return 1;
+    if (ms >= half) return 0.5;
+    return 1 - 0.5 * (ms - full) / (half - full);
+  }
+  function timeClass(ms, diff) {
+    const full = diff === 'simple' ? 5000 : 25000;
+    const half = diff === 'simple' ? 30000 : 60000;
+    if (ms >= half) return 'verylate';
+    if (ms >= full) return 'late';
+    return '';
+  }
+  function shuffleWith(arr, rand) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  function xmur3(str) {
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    return function () {
+      h = Math.imul(h ^ (h >>> 16), 2246822507);
+      h = Math.imul(h ^ (h >>> 13), 3266489909);
+      return (h ^= h >>> 16) >>> 0;
+    };
+  }
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function rng(seed) { return mulberry32(xmur3(String(seed))()); }
+  function weightedIndex(weights, rand) {
+    const total = weights.reduce((a, b) => a + b, 0);
+    let r = rand() * total;
+    for (let i = 0; i < weights.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return i;
+    }
+    return weights.length - 1;
+  }
+  function weightedPick(keys, weights, rand) {
+    return keys[weightedIndex(weights, rand)];
+  }
+
+  function goHome() {
+    showHome();
+  }
+
+  // ------------------------------------------------------------
+  // scoring
+  // ------------------------------------------------------------
+  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  function commonPrefix(a, b) {
+    let n = 0;
+    while (n < a.length && n < b.length && a[n] === b[n]) n += 1;
+    return n;
+  }
+
+  function evaluateQuestion(q, selection, elapsedMs, diff, applyTime) {
+    let base = 0;
+    let perfect = false;
+    let levels = 0;
+    let depth = 0;
+    const elapsed = Math.max(0, Number(elapsedMs) || 0);
+
+    if (q.type === 'id') {
+      if (selection === q.baseId) {
+        base = 1000;
+        perfect = true;
+      } else if (diff === 'hard' && selection && itemsById.has(selection) && itemsById.has(q.baseId)) {
+        const correctItem = itemsById.get(q.baseId);
+        const selectedItem = itemsById.get(selection);
+        if (correctItem.tree && selectedItem.tree) {
+          depth = correctItem.tree.length;
+          levels = commonPrefix(correctItem.tree, selectedItem.tree);
+          if (levels >= depth) {
+            base = 1000;
+            perfect = true;
+          } else if (levels >= 1 && depth > 1) {
+            base = Math.round(100 + 900 * Math.pow((levels - 1) / (depth - 1), 1.3));
+          }
+        }
+      }
+    } else if (q.type === 'reverse') {
+      if (selection === q.baseId) {
+        base = 1000;
+        perfect = true;
+      }
+    } else if (q.type === 'prop' || q.type === 'know') {
+      if (selection === q.answerIndex) {
+        base = 1000;
+        perfect = true;
+      }
+    } else if (q.type === 'tag') {
+      const selected = new Set(Array.isArray(selection) ? selection : []);
+      const correctCount = q.options.filter((o) => o.correct).length;
+      if (correctCount > 0) {
+        let hits = 0;
+        let misses = 0;
+        for (let i = 0; i < q.options.length; i++) {
+          const chosen = selected.has(i);
+          if (q.options[i].correct && chosen) hits += 1;
+          if (!q.options[i].correct && chosen) misses += 1;
+        }
+        base = Math.round(1000 * Math.max(0, (hits - misses) / correctCount));
+        perfect = hits === correctCount && misses === 0;
+      }
+    }
+
+    const factor = applyTime ? timeFactor(elapsed, diff) : 1;
+    const score = Math.round(base * factor);
+    return { base, factor, score, perfect, levels, depth, elapsed };
+  }
+
+  function resultBadge(res) {
+    if (res.perfect) return { label: '完全正确', cls: 'green' };
+    if (res.base > 0) return { label: '部分正确', cls: 'gold' };
+    return { label: '答错了', cls: 'red' };
+  }
+
+  function answerText(q) {
+    if (q.type === 'id' || q.type === 'reverse') {
+      return (itemsById.get(q.baseId) || {}).name || q.baseId;
+    }
+    if (q.type === 'prop' || q.type === 'know') return q.options[q.answerIndex] || '';
+    if (q.type === 'tag') {
+      return q.options.filter((o) => o.correct).map((o) => o.text).join('；');
+    }
+    return '';
+  }
+
+  function answerEn(q) {
+    if (q.type === 'id' || q.type === 'reverse') {
+      const it = itemsById.get(q.baseId);
+      if (!it) return '';
+      return [it.nameEn, it.type === 'rock' || it.type === 'structure' || it.type === 'fossil' || it.type === 'weather' || it.type === 'meteorite' ? CAT_LABEL[it.type] : ''].filter(Boolean).join(' · ');
+    }
+    return '';
+  }
+
+  function selectionText(q, selection) {
+    if (q.type === 'id' || q.type === 'reverse') {
+      if (selection === null || selection === undefined) return '未作答';
+      const it = itemsById.get(selection);
+      return it ? it.name : String(selection);
+    }
+    if (q.type === 'prop' || q.type === 'know') {
+      if (selection === null || selection === undefined) return '未作答';
+      return q.options[selection] || '未作答';
+    }
+    if (q.type === 'tag') {
+      const arr = Array.isArray(selection) ? selection : [];
+      if (!arr.length) return '未选择';
+      return arr.map((i) => q.options[i] && q.options[i].text).filter(Boolean).join('；');
+    }
+    return '';
+  }
+
+  function itemCreditHTML(q) {
+    const item = itemsById.get(q.baseId);
+    if (!item || !item.images || !item.images.length) return '';
+    const im = item.images[0];
+    const author = im.author || 'Wikimedia Commons 贡献者';
+    const lic = im.license || '开放许可';
+    const licHtml = im.licenseUrl
+      ? `<a href="${esc(im.licenseUrl)}" target="_blank" rel="noopener">${esc(lic)}</a>`
+      : esc(lic);
+    const sourceName = im.sourceName || 'Wikimedia Commons';
+    const source = im.sourceUrl
+      ? `<a href="${esc(im.sourceUrl)}" target="_blank" rel="noopener">${esc(sourceName)}</a>`
+      : esc(sourceName);
+    return `<div class="credit">图源：${esc(author)} · ${licHtml} · ${source}</div>`;
+  }
+
+  function treePathsHTML(q, selection, res, diff) {
+    if (q.type !== 'id' || diff !== 'hard') return '';
+    const item = itemsById.get(q.baseId);
+    if (!item || !item.tree) return '';
+    const nodes = BANK.tree.nodes;
+    const nm = (id) => (nodes[id] && nodes[id].name) || id;
+    const correctRow = `<div class="path-row"><span class="path-label">正确分类</span>${item.tree.map((id) => `<span class="path-chip good">${esc(nm(id))}</span>`).join('')}</div>`;
+    let userRow;
+    if (selection && itemsById.has(selection)) {
+      const sel = itemsById.get(selection);
+      const levels = res.levels || 0;
+      userRow = `<div class="path-row"><span class="path-label">你的分类</span>${sel.tree.map((id, i) => `<span class="path-chip ${i < levels ? 'good' : 'bad'}">${esc(nm(id))}</span>`).join('')}</div>`;
+    } else {
+      userRow = '<div class="path-row"><span class="path-label">你的分类</span><span class="result-note">未作答</span></div>';
+    }
+    return `<div class="result-paths">${correctRow}${userRow}</div>`;
+  }
+
+  function openAnswerModal(opts) {
+    const q = opts.question;
+    const res = opts.result;
+    const selection = opts.selection;
+    const diff = opts.difficulty;
+    const badge = resultBadge(res);
+    const cellsHtml = (opts.cells || []).map((c) => (
+      `<div class="score-cell ${c.tone || ''}"><span>${esc(c.label)}</span><b>${esc(c.value)}</b></div>`
+    )).join('');
+    const actions = opts.actions || [];
+    const actionHtml = actions.map((a, i) => (
+      `<button class="btn ${a.primary ? 'primary' : ''} ${a.danger ? 'danger' : ''}" type="button" data-act="${i}">${esc(a.label)}</button>`
+    )).join('');
+    const en = answerEn(q);
+    const note = opts.note ? `<div class="result-note" style="margin-top:8px">${esc(opts.note)}</div>` : '';
+    const paths = opts.showPaths ? treePathsHTML(q, selection, res, diff) : '';
+    openModal(`<div class="modal-card">
+      <div class="result-head"><span class="badge ${badge.cls}">${badge.label}</span><span class="result-note">${esc(opts.headerRight || '')}</span></div>
+      <h2 class="result-answer">${esc(answerText(q))}</h2>
+      ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
+      <div class="result-line"><b>你的作答：</b>${esc(selectionText(q, selection))}</div>
+      ${paths}
+      ${cellsHtml ? `<div class="result-score-grid">${cellsHtml}</div>` : ''}
+      ${note}
+      <div class="explain">${esc(q.explanation || '')}</div>
+      ${q.source ? `<div class="result-note" style="margin-top:8px">题目来源：${esc(q.source)}</div>` : ''}
+      ${itemCreditHTML(q)}
+      <div class="modal-actions">${actionHtml}</div>
+    </div>`, { dismissible: false });
+    $$('.modal-actions [data-act]', modal).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.getAttribute('data-act'));
+        closeModal();
+        const a = actions[i];
+        if (a && a.onClick) a.onClick();
+      });
+    });
+  }
+
+  // ------------------------------------------------------------
+  // media preload + timers
+  // ------------------------------------------------------------
+  function questionMedia(q) {
+    if (q.type === 'id' || q.type === 'prop' || q.type === 'tag') {
+      const it = itemsById.get(q.baseId);
+      return it && it.images && it.images[0] ? it.images[0] : null;
+    }
+    return null;
+  }
+  function questionPreloadList(q) {
+    if (q.type === 'reverse') {
+      return q.options.map((id) => {
+        const it = itemsById.get(id);
+        return it && it.images && it.images[0] ? it.images[0].src : '';
+      }).filter(Boolean);
+    }
+    const m = questionMedia(q);
+    return m ? [m.src] : [];
+  }
+  function preloadQuestion(q) {
+    const urls = Array.from(new Set(questionPreloadList(q)));
+    if (!urls.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = 0;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        resolve();
+      };
+      const timeoutId = setTimeout(finish, 4000);
+      for (const src of urls) {
+        const img = new Image();
+        const one = () => {
+          done += 1;
+          if (done >= urls.length) finish();
+        };
+        img.onload = one;
+        img.onerror = one;
+        img.src = imgSrc(src);
+      }
+    });
+  }
+
+  function startElapsedTimer(s) {
+    const el = document.getElementById('timerText');
+    if (!el) return;
+    const update = () => {
+      if (!s.startedAt) return;
+      const ms = Date.now() - s.startedAt;
+      el.textContent = '⏱ ' + fmtSeconds(ms);
+      el.classList.remove('late', 'verylate');
+      const cls = timeClass(ms, s.difficulty);
+      if (cls) el.classList.add(cls);
+    };
+    update();
+    s._timerId = setInterval(update, 250);
+    addCleanup(() => {
+      if (s._timerId) clearInterval(s._timerId);
+    });
+  }
+  function stopTimer(s) {
+    if (s && s._timerId) {
+      clearInterval(s._timerId);
+      s._timerId = null;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // answer zone (choice / image / tag / classification tree)
+  // ------------------------------------------------------------
+  function createAnswerZone(container, q, opts) {
+    const diff = opts.difficulty || 'hard';
+    const keymap = opts.keymap || null;
+    let done = false;
+    let keyHandler = null;
+    let keyListener = null;
+
+    function removeKeyListener() {
+      if (keyListener) {
+        window.removeEventListener('keydown', keyListener);
+        keyListener = null;
+      }
+    }
+
+    function finish(selection) {
+      if (done) return;
+      done = true;
+      container.classList.add('zone-done');
+      removeKeyListener();
+      if (opts.onSubmit) opts.onSubmit(selection);
+    }
+
+    function actionFromKey(e) {
+      if (!keymap || e.ctrlKey || e.metaKey || e.altKey) return null;
+      const k = e.key;
+      if (keymap.up && keymap.up.includes(k)) return 'up';
+      if (keymap.down && keymap.down.includes(k)) return 'down';
+      if (keymap.left && keymap.left.includes(k)) return 'left';
+      if (keymap.right && keymap.right.includes(k)) return 'right';
+      if (keymap.confirm) {
+        if (keymap.confirm.includes(k)) return 'confirm';
+        if (e.code === 'Space' && keymap.confirm.includes(' ')) return 'confirm';
+      }
+      return null;
+    }
+
+    if (keymap) {
+      keyListener = (e) => {
+        if (done) return;
+        if (modal && !modal.hidden) return;
+        const el = document.activeElement;
+        const tag = el && el.tagName ? el.tagName.toLowerCase() : '';
+        if ((tag === 'input' || tag === 'textarea' || tag === 'select') && container.contains(el)) return;
+        const action = actionFromKey(e);
+        if (!action || !keyHandler) return;
+        const handled = keyHandler(action, e);
+        if (handled !== false) e.preventDefault();
+      };
+      window.addEventListener('keydown', keyListener);
+      addCleanup(removeKeyListener);
+    }
+
+    function paintFocus(buttons, focus) {
+      buttons.forEach((b, i) => b.classList.toggle('key-focus', i === focus));
+      const el = buttons[focus];
+      if (el && el.scrollIntoView) {
+        try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* noop */ }
+      }
+    }
+
+    function renderChoices(choices) {
+      const long = choices.some((c) => String(c.label).length > 22);
+      const cols = long ? 1 : 2;
+      container.innerHTML = `<div class="options ${long ? '' : 'two-col'}">${choices.map((c, i) => (
+        `<button class="option ${long ? 'long' : ''}" type="button" data-i="${i}">` +
+        `<span class="opt-letter">${LETTERS[i]}</span>` +
+        `<span class="opt-text">${esc(c.label)}</span>` +
+        `</button>`
+      )).join('')}</div>`;
+      const buttons = $$('.option', container);
+      let focus = 0;
+      buttons.forEach((btn, i) => {
+        btn.addEventListener('click', () => {
+          if (done) return;
+          focus = i;
+          finish(choices[i].value);
+        });
+      });
+      keyHandler = (action) => {
+        if (!buttons.length) return false;
+        if (action === 'confirm') {
+          if (buttons[focus]) finish(choices[focus].value);
+          return true;
+        }
+        if (action === 'up') { focus = (focus - cols + buttons.length) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'down') { focus = (focus + cols) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'left') { focus = (focus - 1 + buttons.length) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'right') { focus = (focus + 1) % buttons.length; paintFocus(buttons, focus); return true; }
+        return false;
+      };
+      if (keymap) paintFocus(buttons, focus);
+    }
+
+    function renderImageChoices() {
+      container.innerHTML = `<div class="options image-options">${q.options.map((id, i) => {
+        const it = itemsById.get(id);
+        const im = it && it.images && it.images[0];
+        return `<button class="image-option" type="button" data-i="${i}">` +
+          `<div class="img-holder">${im ? `<img src="${esc(imgSrc(im.src))}" alt="选项 ${LETTERS[i]}" draggable="false">` : '<span class="muted">无图</span>'}` +
+          `<span class="opt-letter">${LETTERS[i]}</span></div></button>`;
+      }).join('')}</div>`;
+      const buttons = $$('.image-option', container);
+      let focus = 0;
+      buttons.forEach((btn, i) => {
+        btn.addEventListener('click', () => {
+          if (done) return;
+          focus = i;
+          finish(q.options[i]);
+        });
+      });
+      keyHandler = (action) => {
+        if (!buttons.length) return false;
+        if (action === 'confirm') {
+          if (buttons[focus]) finish(q.options[focus]);
+          return true;
+        }
+        if (action === 'up') { focus = (focus - 2 + buttons.length) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'down') { focus = (focus + 2) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'left') { focus = (focus - 1 + buttons.length) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'right') { focus = (focus + 1) % buttons.length; paintFocus(buttons, focus); return true; }
+        return false;
+      };
+      if (keymap) paintFocus(buttons, focus);
+    }
+
+    function renderTagOptions() {
+      const selected = new Set();
+      container.innerHTML = `<div class="options tag-options">${q.options.map((o, i) => (
+        `<button class="option tag-option" type="button" data-i="${i}">` +
+        `<span class="opt-check"></span><span class="opt-text">${esc(o.text)}</span>` +
+        `</button>`
+      )).join('')}</div>
+      <div class="multi-actions"><button class="btn primary" id="tagSubmit" type="button" disabled>提交答案</button><span class="multi-note">不定项选择，选出所有正确项${keymap ? ' · 左右键勾选，确认键提交' : ''}</span></div>`;
+      const submit = $('#tagSubmit', container);
+      const buttons = $$('.tag-option', container);
+      let focus = 0;
+      function updateSubmit() {
+        submit.disabled = selected.size === 0;
+      }
+      buttons.forEach((btn, i) => {
+        btn.addEventListener('click', () => {
+          if (done) return;
+          focus = i;
+          if (selected.has(i)) selected.delete(i); else selected.add(i);
+          btn.classList.toggle('is-selected', selected.has(i));
+          updateSubmit();
+        });
+      });
+      submit.addEventListener('click', () => {
+        if (done || selected.size === 0) return;
+        finish(Array.from(selected).sort((a, b) => a - b));
+      });
+      keyHandler = (action) => {
+        if (!buttons.length) return false;
+        if (action === 'up') { focus = (focus - 1 + buttons.length) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'down') { focus = (focus + 1) % buttons.length; paintFocus(buttons, focus); return true; }
+        if (action === 'left' || action === 'right') {
+          const i = focus;
+          if (selected.has(i)) selected.delete(i); else selected.add(i);
+          buttons[i].classList.toggle('is-selected', selected.has(i));
+          updateSubmit();
+          return true;
+        }
+        if (action === 'confirm') {
+          if (selected.size) finish(Array.from(selected).sort((a, b) => a - b));
+          return true;
+        }
+        return false;
+      };
+      if (keymap) paintFocus(buttons, focus);
+    }
+
+    function renderTree() {
+      const item = itemsById.get(q.baseId);
+      const rootId = q.treeRoot || (item && item.treeRoot) || (item && item.type);
+      const nodes = BANK.tree.nodes;
+      const rootNode = nodes[rootId];
+      if (!rootNode) {
+        renderChoices((q.options || []).map((id) => ({ label: (itemsById.get(id) || {}).name || id, value: id })));
+        return;
+      }
+      const treeState = { current: rootId, selected: null, query: '', focus: 0 };
+      container.innerHTML = `<div class="tree">
+        <input class="tree-search" id="treeSearchInput" type="search" placeholder="搜索名称（中文 / 英文）" autocomplete="off">
+        <div id="treeBody"></div>
+        <div class="tree-footer"><div class="tree-selected" id="treeSelected"></div><button class="btn primary" id="treeSubmit" type="button" disabled>确定</button></div>
+      </div>`;
+      const searchInput = $('#treeSearchInput', container);
+      const rootItems = BANK.items.filter((it) => it.treeRoot === rootId);
+
+      function nodeName(id) { return (nodes[id] && nodes[id].name) || id; }
+      function currentButtons() { return $$('.tree-node, .tree-leaf', $('#treeBody', container)); }
+
+      function goToNode(id) {
+        treeState.current = id;
+        treeState.selected = null;
+        treeState.query = '';
+        treeState.focus = 0;
+        if (searchInput) searchInput.value = '';
+        renderTreeBody();
+      }
+
+      function clickNode(ev) {
+        if (done) return;
+        const leaf = ev.target.closest('[data-leaf]');
+        if (leaf) {
+          treeState.selected = leaf.getAttribute('data-leaf');
+          const idx = currentButtons().indexOf(leaf);
+          if (idx >= 0) treeState.focus = idx;
+          renderTreeBody();
+          return;
+        }
+        const node = ev.target.closest('[data-node]');
+        if (node) {
+          goToNode(node.getAttribute('data-node'));
+          return;
+        }
+        const crumb = ev.target.closest('[data-crumb]');
+        if (crumb) goToNode(crumb.getAttribute('data-crumb'));
+      }
+
+      function updateFooter() {
+        const selectedEl = $('#treeSelected', container);
+        const submit = $('#treeSubmit', container);
+        if (treeState.selected && itemsById.has(treeState.selected)) {
+          selectedEl.innerHTML = '已选：<b>' + esc(itemsById.get(treeState.selected).name) + '</b>';
+          submit.disabled = false;
+        } else {
+          selectedEl.textContent = '还没有选择具体标本';
+          submit.disabled = true;
+        }
+      }
+
+      function breadcrumb() {
+        const path = [];
+        let id = treeState.current;
+        while (id) {
+          path.unshift(id);
+          id = nodes[id].parentId;
+        }
+        return `<div class="tree-breadcrumb">${path.map((id, i) => (
+          (i ? '<span class="crumb-sep">›</span>' : '') +
+          `<button class="crumb-btn" type="button" data-crumb="${esc(id)}">${esc(nodeName(id))}</button>`
+        )).join('')}</div>`;
+      }
+
+      function renderTreeBody() {
+        const body = $('#treeBody', container);
+        if (!body) return;
+        const query = treeState.query.trim().toLowerCase();
+        if (query) {
+          const matches = rootItems.filter((it) => (
+            String(it.name).toLowerCase().includes(query) ||
+            String(it.nameEn || '').toLowerCase().includes(query)
+          ));
+          if (!matches.length) {
+            body.innerHTML = '<div class="zone-loading">没有找到匹配的标本，换个关键词试试。</div>';
+          } else {
+            body.innerHTML = `<div class="tree-search-results">${matches.slice(0, 80).map((it) => (
+              `<button class="tree-leaf ${treeState.selected === it.id ? 'is-selected' : ''}" type="button" data-leaf="${esc(it.id)}">` +
+              `<span><span class="leaf-name">${esc(it.name)}</span><span class="tree-path-note">${esc((it.treePath || []).slice(1).join(' › '))}</span></span>` +
+              `</button>`
+            )).join('')}</div>`;
+          }
+        } else {
+          const current = nodes[treeState.current];
+          const children = (current && current.children) || [];
+          const title = treeState.current === rootId
+            ? '先选大类：'
+            : '在「' + nodeName(treeState.current) + '」中选择：';
+          body.innerHTML = `${breadcrumb()}<div class="tree-group-title">${esc(title)}</div>` +
+            `<div class="tree-list">${children.map((id) => {
+              const n = nodes[id];
+              if (!n) return '';
+              if (n.leaf) {
+                return `<button class="tree-leaf ${treeState.selected === id ? 'is-selected' : ''}" type="button" data-leaf="${esc(id)}"><span class="leaf-name">${esc(n.name)}</span></button>`;
+              }
+              return `<button class="tree-node" type="button" data-node="${esc(id)}"><span>${esc(n.name)}</span><span class="chev">›</span></button>`;
+            }).join('')}</div>`;
+        }
+        updateFooter();
+        if (keymap) {
+          const btns = currentButtons();
+          if (btns.length) paintFocus(btns, Math.max(0, Math.min(btns.length - 1, treeState.focus)));
+        }
+      }
+
+      keyHandler = (action) => {
+        if (
+          (action === 'confirm' || action === 'up' || action === 'down') &&
+          searchInput && document.activeElement === searchInput
+        ) return false;
+        const btns = currentButtons();
+        if (!btns.length) {
+          if (action === 'left') {
+            if (treeState.query) {
+              treeState.query = '';
+              searchInput.value = '';
+              treeState.focus = 0;
+              renderTreeBody();
+            }
+            return true;
+          }
+          return false;
+        }
+        const n = btns.length;
+        treeState.focus = Math.max(0, Math.min(n - 1, treeState.focus));
+        if (action === 'up') {
+          treeState.focus = (treeState.focus - 1 + n) % n;
+          renderTreeBody();
+          return true;
+        }
+        if (action === 'down') {
+          treeState.focus = (treeState.focus + 1) % n;
+          renderTreeBody();
+          return true;
+        }
+        if (action === 'left') {
+          if (treeState.query) {
+            treeState.query = '';
+            searchInput.value = '';
+            treeState.focus = 0;
+            renderTreeBody();
+            return true;
+          }
+          const cur = treeState.current;
+          if (cur !== rootId && nodes[cur] && nodes[cur].parentId) goToNode(nodes[cur].parentId);
+          return true;
+        }
+        const el = btns[treeState.focus];
+        if (!el) return true;
+        if (el.hasAttribute('data-node')) {
+          if (action === 'right' || action === 'confirm') goToNode(el.getAttribute('data-node'));
+          return true;
+        }
+        if (el.hasAttribute('data-leaf')) {
+          if (action === 'right') {
+            treeState.selected = el.getAttribute('data-leaf');
+            renderTreeBody();
+            return true;
+          }
+          if (action === 'confirm') {
+            treeState.selected = el.getAttribute('data-leaf');
+            finish(treeState.selected);
+            return true;
+          }
+        }
+        return false;
+      };
+
+      $('#treeBody', container).addEventListener('click', clickNode);
+      searchInput.addEventListener('input', () => {
+        treeState.query = searchInput.value;
+        treeState.focus = 0;
+        renderTreeBody();
+      });
+      $('#treeSubmit', container).addEventListener('click', () => {
+        if (done || !treeState.selected) return;
+        finish(treeState.selected);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          searchInput.blur();
+        }
+      });
+      renderTreeBody();
+    }
+
+    if (q.type === 'id' && diff === 'hard') renderTree();
+    else if (q.type === 'id') {
+      renderChoices(q.options.map((id) => ({ label: (itemsById.get(id) || {}).name || id, value: id })));
+    } else if (q.type === 'reverse') renderImageChoices();
+    else if (q.type === 'prop' || q.type === 'know') {
+      renderChoices(q.options.map((text, i) => ({ label: text, value: i })));
+    } else if (q.type === 'tag') renderTagOptions();
+    else container.innerHTML = '<div class="zone-loading">暂不支持这种题型。</div>';
+
+    return {
+      submitTimeout() { if (!done) finish(null); },
+      isDone() { return done; },
+    };
+  }
+
+  // ------------------------------------------------------------
+  // solo question screen
+  // ------------------------------------------------------------
+  function renderSoloQuestion(opts) {
+    const s = active;
+    const q = opts.question;
+    const media = questionMedia(q);
+    const hasMedia = !!media;
+    const promptHtml = `<div class="prompt ${q.type === 'know' ? 'small' : ''}">${esc(q.prompt)}</div>`;
+    const html = `<div class="game">
+      <div class="game-bar">
+        <button class="back-btn" id="gameBack" type="button">← 返回</button>
+        <div class="game-title">${esc(opts.title)}<small>${esc(opts.subtitle || '')}</small></div>
+        <div class="game-right">${opts.showTimer ? '<span class="timer" id="timerText">0s</span>' : ''}</div>
+      </div>
+      ${opts.hudHTML || ''}
+      <div class="play-layout ${hasMedia ? '' : 'no-media'}">
+        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"><div class="stage-credit">图片来自开放授权素材或用户授权相册 · 答题后显示作者与许可</div></div>` : ''}
+        <div class="qa-panel">
+          ${promptHtml}
+          <div class="answer-zone" id="answerZone"><div class="zone-loading">${hasMedia ? '图片加载中…' : '准备题目中…'}</div></div>
+        </div>
+      </div>
+    </div>`;
+    const token = setView(html);
+    const back = $('#gameBack');
+    if (back) back.addEventListener('click', () => goHome());
+    s._timerId = null;
+    s.startedAt = 0;
+    s.answered = false;
+    s._zone = null;
+    preloadQuestion(q).then(() => {
+      if (!isCurrent(token) || active !== s) return;
+      const zoneEl = $('#answerZone');
+      if (!zoneEl) return;
+      s.startedAt = Date.now();
+      s._zone = createAnswerZone(zoneEl, q, {
+        difficulty: opts.difficulty || s.difficulty,
+        onSubmit: (selection) => {
+          if (s.answered) return;
+          s.answered = true;
+          stopTimer(s);
+          opts.onAnswer(selection);
+        },
+      });
+      if (opts.showTimer) startElapsedTimer(s);
+    });
+  }
+
+  // ------------------------------------------------------------
+  // page header helper
+  // ------------------------------------------------------------
+  function pageBarHTML(title, sub) {
+    return `<div class="game-bar"><button class="back-btn" id="pageBack" type="button">← 返回主页</button><div class="game-title">${esc(title)}<small>${esc(sub || '')}</small></div></div>`;
+  }
+  function bindPageBack() {
+    const b = $('#pageBack');
+    if (b) b.addEventListener('click', goHome);
+  }
+  function factorText(f) {
+    return '×' + (Math.round(Number(f || 1) * 100) / 100).toFixed(2);
+  }
+
+  function openTowerRulesModal() {
+    openModal(`<div class="modal-card">
+      <div class="modal-top"><h2 style="margin:0;font-size:26px;font-weight:900">无限爬塔规则</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <ul class="rules-list">
+        <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血。护盾会先吸收伤害。</li>
+        <li>第 1–50 层目标分从 250 逐步升到 650，51 层以后固定 650。</li>
+        <li>困难版计时：25 秒内时间系数 1.0，60 秒后 0.5。得分 = 基础分 × 时间系数。</li>
+        <li>识别题要逐级选分类树；答到同一分支也能拿部分分。多选标签答错选项会扣分。</li>
+        <li>每通过 5 层，从「回复生命 / 获得护盾 / 提升生命上限」里选一项奖励。</li>
+        <li>完全答对会让之后的伤害系数降低 0.05（最低 0.5）。</li>
+        <li>生命归零即结束；最高到达层数会记入爬塔榜。</li>
+      </ul>
+      <div class="modal-actions"><button class="btn primary" type="button" data-modal-close>知道了</button></div>
+    </div>`, { dismissible: true });
+  }
+
+  // ------------------------------------------------------------
+  // daily challenge
+  // ------------------------------------------------------------
+  function pickShowcaseQuestions(seed) {
+    const rand = rng(seed);
+    const specs = [
+      { cat: 'mineral', variants: ['id'] },
+      { cat: 'mineral', variants: ['formula', 'hardness', 'crystal', 'streak', 'cleavage', 'class', 'tag', 'reverse'] },
+      { cat: 'rock', variants: ['id'] },
+      { cat: 'structure', variants: ['group', 'desc', 'tag', 'reverse'] },
+      { cat: 'fossil', variants: ['id', 'phylum', 'fossilClass', 'tag', 'reverse'] },
+      { cat: 'weather', variants: ['id', 'group', 'desc', 'tag', 'reverse'] },
+    ];
+    const used = new Set();
+    const out = [];
+    for (const spec of specs) {
+      let bases = (catalog[spec.cat] || []).filter((id) => !used.has(id));
+      // daily / duel: prefer the most familiar specimens of the category
+      const easiest = bases.filter((id) => (baseInfo.get(id) || {}).difficulty === 1);
+      if (easiest.length >= 2) bases = easiest;
+      else {
+        const common = bases.filter((id) => (baseInfo.get(id) || {}).difficulty <= 2);
+        if (common.length) bases = common;
+      }
+      if (!bases.length) continue;
+      const baseId = bases[Math.floor(rand() * bases.length)];
+      used.add(baseId);
+      const variants = byBase.get(baseId) || [];
+      if (!variants.length) continue;
+      let pool = variants.filter((q) => spec.variants.includes(q.variant));
+      if (!pool.length) pool = variants;
+      out.push(pool[Math.floor(rand() * pool.length)]);
+    }
+    return shuffleWith(out, rand);
+  }
+
+  function showDailyIntro() {
+    const day = todayStr();
+    const rec = dailyRecords[day];
+    const html = `${pageBarHTML('每日挑战', dateLabel(day))}
+      <div class="intro-wrap"><div class="intro-card">
+        <div class="intro-kicker">
+          <span class="badge dark">固定困难 · 分类树</span>
+          <span class="badge ${rec ? 'green' : 'blue'}">${rec ? '今日已完成' : '每天 6 题'}</span>
+          <span class="badge plain">全站同题</span>
+        </div>
+        <h1 class="intro-title">每日挑战</h1>
+        ${rec ? `
+          <p class="intro-text">你今天已经完成了每日挑战。下面这些成绩只在本机保存；想上全服榜就登记一个昵称。</p>
+          <div class="metric-grid">
+            <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt((rec.total || 6) * 1000)}</span></div>
+            <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
+            <div class="metric"><span class="value">${fmtDuration(rec.durationMs)}</span><span class="label">总用时</span></div>
+          </div>
+          <div id="dailySubmitArea"></div>
+          <div class="intro-actions">
+            <button class="btn primary" id="btnDailyPractice" type="button">再练一次（不计榜）</button>
+            <button class="btn" id="btnDailyRank" type="button">查看每日排名</button>
+            <button class="btn soft" id="btnDailyHome" type="button">返回主页</button>
+          </div>
+        ` : `
+          <p class="intro-text">每天 6 题，全站同一套题。先看照片，再选择名称或特征；所有题目都带解析。</p>
+          <ul class="rules-list">
+            <li>固定困难版：看图识别题使用分类树逐级选择，答到正确的上一级也能拿部分分。</li>
+            <li>每题基础分 1000；25 秒内不扣时间分，60 秒后时间系数降到 0.5。</li>
+            <li>会出现看图单选、多选标签和读图题；多选标签选错会倒扣。</li>
+            <li>每天同一昵称只记录第一次成绩；不登记昵称也可以本地游玩。</li>
+            <li>题目按日期固定；换设备当天题目仍相同（题库版本一致时）。</li>
+          </ul>
+          <div class="intro-actions">
+            <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
+            <button class="btn" id="btnDailyRank" type="button">查看每日排名</button>
+            <button class="btn soft" id="btnDailyHome" type="button">返回主页</button>
+          </div>
+        `}
+      </div></div>`;
+    setView(html);
+    bindPageBack();
+    const back = $('#btnDailyHome'); if (back) back.addEventListener('click', goHome);
+    const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
+    const start = $('#btnDailyStart'); if (start) start.addEventListener('click', () => startDaily(true));
+    const practice = $('#btnDailyPractice'); if (practice) practice.addEventListener('click', () => startDaily(false));
+    const submitArea = $('#dailySubmitArea');
+    if (rec && submitArea) mountDailySubmitForm(submitArea, rec);
+  }
+
+  function startDaily(official) {
+    const day = todayStr();
+    const questions = pickShowcaseQuestions(day + '|daily-v1');
+    active = {
+      mode: 'daily',
+      official: !!official && !dailyRecords[day],
+      day,
+      difficulty: 'hard',
+      questions,
+      index: 0,
+      totalScore: 0,
+      correctCount: 0,
+      totalTime: 0,
+      startedAt: 0,
+      answered: false,
+      _timerId: null,
+      _zone: null,
+    };
+    renderDailyQuestion();
+  }
+
+  function renderDailyQuestion() {
+    const g = active;
+    if (!g || g.mode !== 'daily') return;
+    const q = g.questions[g.index];
+    if (!q) { finishDaily(); return; }
+    renderSoloQuestion({
+      title: '每日挑战',
+      subtitle: `第 ${g.index + 1} / ${g.questions.length} 题 · 困难版 · ${g.official ? '今日正式挑战' : '练习不计榜'}`,
+      difficulty: 'hard',
+      question: q,
+      showTimer: true,
+      hudHTML: '',
+      onAnswer: handleDailyAnswer,
+    });
+  }
+
+  function handleDailyAnswer(selection) {
+    const g = active;
+    if (!g || g.mode !== 'daily') return;
+    const q = g.questions[g.index];
+    const elapsed = Date.now() - g.startedAt;
+    const res = evaluateQuestion(q, selection, elapsed, 'hard', true);
+    recordAnswerStats(q, res);
+    g.totalScore += res.score;
+    g.totalTime += elapsed;
+    if (res.perfect) g.correctCount += 1;
+    const last = g.index + 1 >= g.questions.length;
+    openAnswerModal({
+      question: q,
+      result: res,
+      selection,
+      difficulty: 'hard',
+      headerRight: `第 ${g.index + 1} / ${g.questions.length} 题`,
+      cells: [
+        { label: '本题得分', value: res.score, tone: 'accent' },
+        { label: '时间系数', value: factorText(res.factor), tone: '' },
+        { label: '累计得分', value: g.totalScore, tone: '' },
+      ],
+      showPaths: true,
+      actions: [{
+        label: last ? '查看成绩' : '下一题',
+        primary: true,
+        onClick: () => {
+          if (last) finishDaily();
+          else { g.index += 1; g.answered = false; renderDailyQuestion(); }
+        },
+      }],
+    });
+  }
+
+  function finishDaily() {
+    const g = active;
+    if (!g || g.mode !== 'daily') return;
+    const day = g.day;
+    let record = null;
+    if (g.official) {
+      if (!dailyRecords[day]) {
+        dailyRecords[day] = {
+          date: day,
+          score: g.totalScore,
+          correct: g.correctCount,
+          total: g.questions.length,
+          durationMs: Math.round(g.totalTime),
+          completedAt: Date.now(),
+          submitted: false,
+        };
+        saveJson(K.daily, dailyRecords);
+      }
+      record = dailyRecords[day];
+    }
+    const summary = {
+      official: g.official,
+      score: g.totalScore,
+      correct: g.correctCount,
+      total: g.questions.length,
+      durationMs: Math.round(g.totalTime),
+    };
+    active = null;
+    setView(`${pageBarHTML('每日挑战', '成绩')}
+      <div class="summary-wrap"><div class="summary-card">
+        <div class="summary-head">
+          <span class="badge ${summary.official ? 'green' : 'plain'}">${summary.official ? '今日挑战完成' : '练习完成 · 不计榜'}</span>
+          <span class="badge dark">困难版 · 分类树</span>
+        </div>
+        <h1 class="summary-title">${summary.official ? '今日挑战完成' : '这一轮练完了'}</h1>
+        <p class="summary-sub">${dateLabel(day)} · 共 ${summary.total} 题</p>
+        <div class="metric-grid">
+          <div class="metric accent"><span class="value">${fmt(summary.score)}</span><span class="label">总分 / ${fmt(summary.total * 1000)}</span></div>
+          <div class="metric"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">满分命中</span></div>
+          <div class="metric"><span class="value">${fmtDuration(summary.durationMs)}</span><span class="label">总用时</span></div>
+        </div>
+        ${summary.official && record ? '<div class="summary-block"><h3>每日排行榜</h3><div id="dailySubmitArea"></div></div>' : ''}
+        <div class="summary-block">
+          <div class="summary-actions">
+            <button class="btn" id="btnDailyPractice2" type="button">再练一次（不计榜）</button>
+            <button class="btn" id="btnDailyRank2" type="button">查看每日排名</button>
+            <span class="left"></span>
+            <button class="btn primary" id="btnDailyHome2" type="button">返回主页</button>
+          </div>
+        </div>
+      </div></div>`);
+    bindPageBack();
+    const back = $('#btnDailyHome2'); if (back) back.addEventListener('click', goHome);
+    const rank = $('#btnDailyRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
+    const practice = $('#btnDailyPractice2'); if (practice) practice.addEventListener('click', () => startDaily(false));
+    const area = $('#dailySubmitArea');
+    if (area && record) mountDailySubmitForm(area, record);
+  }
+
+  // ------------------------------------------------------------
+  // training
+  // ------------------------------------------------------------
+  function loadTrainingPrefs() {
+    const p = loadJson(K.trainingPrefs, {});
+    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'wrong'];
+    if (knowledgeMode) allowed.push('knowledge');
+    const category = allowed.includes(p.category) ? p.category : 'all';
+    const count = [10, 20, 30].includes(Number(p.count)) ? Number(p.count) : 20;
+    return { category, count };
+  }
+  function saveTrainingPrefs(prefs) { saveJson(K.trainingPrefs, prefs); }
+
+  function trainingCategoryCounts() {
+    const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite'];
+    if (knowledgeMode) cats.push('knowledge');
+    for (const cat of cats) {
+      counts[cat] = cat === 'knowledge'
+        ? BANK.questions.filter((q) => q.category === 'knowledge').length
+        : (catalog[cat] || []).length;
+      counts.all += counts[cat];
+    }
+    return counts;
+  }
+
+  function showTrainingSetup() {
+    const prefs = loadTrainingPrefs();
+    const counts = trainingCategoryCounts();
+    if (prefs.category === 'wrong' && counts.wrong === 0) {
+      prefs.category = 'all';
+      saveTrainingPrefs(prefs);
+    }
+    const cats = [
+      { key: 'all', title: '全部题库', sub: knowledgeMode ? '矿物、岩石、构造、古生物、大气、陨石、知识题混合出题' : '矿物、岩石、构造、古生物、大气、陨石六个模块混合出题', unit: '道' },
+      { key: 'mineral', title: '矿物', sub: '化学成分、晶系、条痕与名称', unit: '母题' },
+      { key: 'rock', title: '岩石', sub: '岩浆岩、沉积岩、变质岩', unit: '母题' },
+      { key: 'structure', title: '地质构造', sub: '褶皱、断层、层理与原生构造', unit: '母题' },
+      { key: 'fossil', title: '古生物', sub: '三叶虫、菊石、腕足、恐龙等完整分类', unit: '母题' },
+      { key: 'weather', title: '大气与天气', sub: '云属、云种与各种天气现象', unit: '母题' },
+      { key: 'meteorite', title: '陨石', sub: '球粒陨石、铁陨石、石铁陨石等', unit: '母题' },
+    ];
+    if (knowledgeMode) cats.push({ key: 'knowledge', title: '知识题', sub: 'CESO 风格的地球科学知识题，专门刷题', unit: '道' });
+    cats.push({ key: 'wrong', title: '错题本', sub: '只练之前没完全答对的题', unit: '道' });
+    const html = `${pageBarHTML('训练场', '无时间压力 · 答完即看解析')}
+      <div class="setup-card">
+        <h1 class="setup-title">训练场</h1>
+        <p class="setup-sub">选择模块和题量，答完每题立即看到正确答案、证据和解析。答错的题会自动进入错题本。</p>
+        <div class="difficulty-panel" style="margin-bottom:18px">
+          <div><span class="diff-label">识别题难度</span><span class="hint">简单版 10 选 1 / 困难版 分类树</span></div>
+          ${difficultySegHTML()}
+        </div>
+        <div class="section-label">题库模块</div>
+        <div class="choice-grid">
+          ${cats.map((c) => `
+            <button class="choice ${prefs.category === c.key ? 'active' : ''}" type="button" data-cat="${c.key}" ${c.key === 'wrong' && counts.wrong === 0 ? 'disabled' : ''}>
+              <span class="choice-count">${fmt(counts[c.key])} ${c.unit || '道'}</span>
+              <span class="choice-title">${c.title}</span>
+              <span class="choice-sub">${c.sub}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="section-label">每组题量</div>
+        <div class="choice-row">
+          ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
+        </div>
+        <div class="intro-actions">
+          <button class="btn primary big" id="btnTrainingStart" type="button">开始训练</button>
+          <button class="btn soft" id="btnTrainingHome" type="button">返回主页</button>
+        </div>
+      </div>`;
+    setView(html);
+    bindPageBack();
+    bindDifficultySeg(app, showTrainingSetup);
+    $$('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      prefs.category = btn.getAttribute('data-cat');
+      saveTrainingPrefs(prefs);
+      showTrainingSetup();
+    }));
+    $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
+      prefs.count = Number(btn.getAttribute('data-count'));
+      saveTrainingPrefs(prefs);
+      showTrainingSetup();
+    }));
+    const home = $('#btnTrainingHome'); if (home) home.addEventListener('click', goHome);
+    const startBtn = $('#btnTrainingStart');
+    if (startBtn) startBtn.addEventListener('click', () => {
+      const qs = buildTrainingQuestions(prefs.category, prefs.count);
+      if (!qs.length) {
+        startBtn.textContent = '这个模块暂时没有题目';
+        startBtn.disabled = true;
+        return;
+      }
+      startTraining(qs, prefs.category);
+    });
+  }
+
+  function buildTrainingQuestions(category, count) {
+    const rand = rng(String(Date.now()) + '|' + Math.random());
+    const n = Math.max(1, Number(count) || 20);
+    if (category === 'knowledge') {
+      if (!knowledgeMode) return [];
+      return shuffleWith(BANK.questions.filter((q) => q.category === 'knowledge'), rand).slice(0, n);
+    }
+    if (category === 'wrong') {
+      return shuffleWith(validWrongQuestionIds(), rand).slice(0, n).map((id) => questionsById.get(id)).filter(Boolean);
+    }
+    let baseIds;
+    if (category === 'all') {
+      baseIds = Object.values(catalog).flat().filter((id) => {
+        const info = baseInfo.get(id);
+        return knowledgeMode || !info || info.category !== 'knowledge';
+      });
+    } else {
+      baseIds = (catalog[category] || []);
+    }
+    const picked = shuffleWith(baseIds, rand).slice(0, n);
+    const out = [];
+    for (const id of picked) {
+      const variants = byBase.get(id) || [];
+      if (!variants.length) continue;
+      out.push(variants[Math.floor(rand() * variants.length)]);
+    }
+    return out;
+  }
+
+  function startTraining(questions, category, options) {
+    active = {
+      mode: 'training',
+      difficulty,
+      category,
+      questions,
+      index: 0,
+      correctCount: 0,
+      total: questions.length,
+      startedAt: 0,
+      answered: false,
+      title: (options && options.title) || '训练场',
+      origin: (options && options.origin) || 'training',
+      _timerId: null,
+      _zone: null,
+    };
+    renderTrainingQuestion();
+  }
+
+  function renderTrainingQuestion() {
+    const g = active;
+    if (!g || g.mode !== 'training') return;
+    const q = g.questions[g.index];
+    if (!q) { finishTraining(); return; }
+    renderSoloQuestion({
+      title: g.title || '训练场',
+      subtitle: `${CAT_LABEL[g.category] || '全部'} · 第 ${g.index + 1} / ${g.total} 题 · ${diffShort(g.difficulty)}`,
+      difficulty: g.difficulty,
+      question: q,
+      showTimer: false,
+      hudHTML: '',
+      onAnswer: handleTrainingAnswer,
+    });
+  }
+
+  function handleTrainingAnswer(selection) {
+    const g = active;
+    if (!g || g.mode !== 'training') return;
+    const q = g.questions[g.index];
+    const elapsed = Date.now() - g.startedAt;
+    const res = evaluateQuestion(q, selection, elapsed, g.difficulty, false);
+    recordAnswerStats(q, res);
+    if (res.perfect) g.correctCount += 1;
+    const last = g.index + 1 >= g.total;
+    openAnswerModal({
+      question: q,
+      result: res,
+      selection,
+      difficulty: g.difficulty,
+      headerRight: `第 ${g.index + 1} / ${g.total} 题`,
+      cells: [{ label: '本题基础分', value: res.base, tone: res.perfect ? 'accent' : '' }],
+      showPaths: true,
+      actions: [{
+        label: last ? '查看成绩' : '下一题',
+        primary: true,
+        onClick: () => {
+          if (last) finishTraining();
+          else { g.index += 1; g.answered = false; renderTrainingQuestion(); }
+        },
+      }],
+    });
+  }
+
+  function finishTraining() {
+    const g = active;
+    if (!g || g.mode !== 'training') return;
+    const summary = { total: g.total, correct: g.correctCount, category: g.category, origin: g.origin };
+    const title = g.title || '训练场';
+    const origin = g.origin || 'training';
+    active = null;
+    const rate = summary.total ? Math.round(summary.correct / summary.total * 100) : 0;
+    setView(`${pageBarHTML(title, '本轮成绩')}
+      <div class="summary-wrap"><div class="summary-card">
+        <div class="summary-head"><span class="badge green">本轮完成</span><span class="badge dark">${CAT_LABEL[summary.category] || '全部'}</span></div>
+        <h1 class="summary-title">${origin === 'drill' ? '这一组刷完了' : '这一组练完了'}</h1>
+        <p class="summary-sub">${diffShort(difficulty)} · 无时间压力</p>
+        <div class="metric-grid">
+          <div class="metric accent"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">完全正确</span></div>
+          <div class="metric"><span class="value">${rate}%</span><span class="label">正确率</span></div>
+          <div class="metric"><span class="value">${fmt(validWrongQuestionIds().length)}</span><span class="label">错题本现有题数</span></div>
+        </div>
+        <div class="summary-actions">
+          <button class="btn primary" id="btnTrainAgain" type="button">再练一组</button>
+          <button class="btn" id="btnTrainWrong" type="button" ${validWrongQuestionIds().length ? '' : 'disabled'}>只练错题</button>
+          <span class="left"></span>
+          <button class="btn soft" id="btnTrainHome" type="button">返回主页</button>
+        </div>
+      </div></div>`);
+    bindPageBack();
+    const home = $('#btnTrainHome'); if (home) home.addEventListener('click', goHome);
+    const again = $('#btnTrainAgain'); if (again) again.addEventListener('click', origin === 'drill' ? showDrillSetup : showTrainingSetup);
+    const wrong = $('#btnTrainWrong');
+    if (wrong) wrong.addEventListener('click', () => {
+      const qs = buildTrainingQuestions('wrong', 30);
+      if (qs.length) startTraining(qs, 'wrong');
+      else showTrainingSetup();
+    });
+  }
+
+  // ------------------------------------------------------------
+  // knowledge drill mode
+  // ------------------------------------------------------------
+  function loadDrillPrefs() {
+    const p = loadJson(K.drillPrefs, {});
+    const scope = ['knowledge', 'mixed'].includes(p.scope) ? p.scope : 'knowledge';
+    const count = [10, 20, 30, 50].includes(Number(p.count)) ? Number(p.count) : 20;
+    return { scope, count };
+  }
+  function saveDrillPrefs(prefs) { saveJson(K.drillPrefs, prefs); }
+
+  function showDrillSetup() {
+    if (!knowledgeMode) { showHome(); return; }
+    const prefs = loadDrillPrefs();
+    const counts = trainingCategoryCounts();
+    if (prefs.scope === 'knowledge' && counts.knowledge === 0 && counts.all > 0) {
+      prefs.scope = 'mixed';
+      saveDrillPrefs(prefs);
+    }
+    const scopes = [
+      { key: 'knowledge', title: '知识题专项', sub: '只出 CESO 风格的地球科学知识题，适合连续刷题。', count: fmt(counts.knowledge) + ' 道' },
+      { key: 'mixed', title: '图文混合', sub: '知识题和带图识别题随机混合，练得更全面。', count: fmt(counts.all) + ' 个题源' },
+    ];
+    const topics = Array.isArray(BANK.knowledgeTopics) ? BANK.knowledgeTopics : [];
+    const html = `${pageBarHTML('地科刷题', '知识题模式 · 无时间压力')}
+      <div class="setup-card">
+        <h1 class="setup-title">地科刷题</h1>
+        <p class="setup-sub">把知识题拆成一组一组慢慢刷。每题提交后立刻看到正确答案和解析；答错的题会进入错题本。</p>
+        <div class="difficulty-panel" style="margin-bottom:18px">
+          <div><span class="diff-label">图像题难度</span><span class="hint">混合模式里的识别题按这里设置出题</span></div>
+          ${difficultySegHTML()}
+        </div>
+        <div class="section-label">刷题方式</div>
+        <div class="choice-grid">
+          ${scopes.map((c) => `
+            <button class="choice ${prefs.scope === c.key ? 'active' : ''}" type="button" data-scope="${c.key}" ${c.key === 'knowledge' && counts.knowledge === 0 ? 'disabled' : ''}>
+              <span class="choice-count">${c.count}</span>
+              <span class="choice-title">${c.title}</span>
+              <span class="choice-sub">${c.sub}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="section-label">每组题量</div>
+        <div class="choice-row">
+          ${[10, 20, 30, 50].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
+        </div>
+        ${topics.length ? `<div class="rule-card"><b>知识题覆盖：</b>${topics.map(esc).join(' · ')}</div>` : ''}
+        <div class="intro-actions">
+          <button class="btn primary big" id="btnDrillStart" type="button">开始刷题</button>
+          <button class="btn soft" id="btnDrillHome" type="button">返回主页</button>
+        </div>
+      </div>`;
+    setView(html);
+    bindPageBack();
+    bindDifficultySeg(app, showDrillSetup);
+    $$('[data-scope]', app).forEach((btn) => btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      prefs.scope = btn.getAttribute('data-scope');
+      saveDrillPrefs(prefs);
+      showDrillSetup();
+    }));
+    $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
+      prefs.count = Number(btn.getAttribute('data-count'));
+      saveDrillPrefs(prefs);
+      showDrillSetup();
+    }));
+    const home = $('#btnDrillHome'); if (home) home.addEventListener('click', goHome);
+    const startBtn = $('#btnDrillStart');
+    if (startBtn) startBtn.addEventListener('click', () => {
+      const qs = prefs.scope === 'knowledge'
+        ? buildTrainingQuestions('knowledge', prefs.count)
+        : buildTrainingQuestions('all', prefs.count);
+      if (!qs.length) {
+        startBtn.textContent = '这个模式暂时没有题目';
+        startBtn.disabled = true;
+        return;
+      }
+      startTraining(qs, prefs.scope === 'knowledge' ? 'knowledge' : 'drill', { title: '地科刷题', origin: 'drill' });
+    });
+  }
+
+  // ------------------------------------------------------------
+  // tower
+  // ------------------------------------------------------------
+  function towerTarget(floor) {
+    if (floor <= 50) return Math.round(250 + 400 * (floor - 1) / 49);
+    return 650;
+  }
+  function towerCoeff(floor, mitigation) {
+    const base = floor >= 51 ? 1.05 + 0.05 * (floor - 51) : 1;
+    return Math.max(0.5, base - 0.05 * (mitigation || 0));
+  }
+  function buildTowerPlan(seed) {
+    const rand = rng(seed);
+    const used = new Set();
+    const plan = [];
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather'];
+    for (let floor = 1; floor <= 120; floor++) {
+      const cap = floor <= 5 ? 1 : floor <= 15 ? 2 : 3;
+      const structureWeight = 1.2 + Math.min(1.2, floor / 70);
+      const fossilWeight = 1.0 + Math.min(0.8, floor / 90);
+      const weatherWeight = 1.4 + Math.min(0.8, floor / 80);
+      const weights = [4.2, 2.4, structureWeight, fossilWeight, weatherWeight];
+      let chosenCat = weightedPick(cats, weights, rand);
+      let pool = (catalog[chosenCat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
+      if (!pool.length) {
+        // try the other categories under the same difficulty cap
+        for (const cat of cats) {
+          if (cat === chosenCat) continue;
+          const p = (catalog[cat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
+          if (p.length) { chosenCat = cat; pool = p; break; }
+        }
+      }
+      if (!pool.length) {
+        // relax the difficulty cap, then pick any unused base
+        for (const cat of cats) {
+          const p = (catalog[cat] || []).filter((id) => !used.has(id));
+          if (p.length) { chosenCat = cat; pool = p; break; }
+        }
+      }
+      if (!pool.length) break;
+      const baseId = pool[Math.floor(rand() * pool.length)];
+      used.add(baseId);
+      const variants = byBase.get(baseId) || [];
+      if (!variants.length) continue;
+      const vWeights = variants.map((v) => {
+        if (v.type === 'id') return 4;
+        if (v.type === 'prop') return 2.2;
+        if (v.type === 'tag') return 1.5;
+        if (v.type === 'reverse') return 1.2;
+        return 1;
+      });
+      const q = variants[weightedIndex(vWeights, rand)] || variants[0];
+      plan.push(q.id);
+    }
+    return plan;
+  }
+
+  function loadTowerSave() {
+    const raw = loadJson(K.towerSave, null);
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.bankVersion !== BANK.version) { LS.removeItem(K.towerSave); return null; }
+    if (!Array.isArray(raw.plan) || !raw.plan.length) return null;
+    if (!(raw.floor >= 1 && raw.floor <= raw.plan.length)) return null;
+    if (!raw.plan.every((id) => questionsById.has(id))) return null;
+    return raw;
+  }
+  function saveTowerState() {
+    if (!active || active.mode !== 'tower') return;
+    saveJson(K.towerSave, {
+      bankVersion: BANK.version,
+      plan: active.plan,
+      floor: active.floor,
+      hp: active.hp,
+      maxHp: active.maxHp,
+      shield: active.shield,
+      mitigation: active.mitigation,
+      totalScore: active.totalScore,
+      perfectCount: active.perfectCount,
+    });
+  }
+
+  function showTowerIntro() {
+    const save = loadTowerSave();
+    const best = Number(towerBest.bestFloor) || 0;
+    const html = `${pageBarHTML('无限爬塔', '固定困难 · 分类树')}
+      <div class="intro-wrap"><div class="intro-card">
+        <div class="intro-kicker">
+          <span class="badge dark">固定困难</span>
+          <span class="badge red">生命 1500</span>
+          ${best ? `<span class="badge gold">本地最高 ${fmt(best)} 层</span>` : ''}
+        </div>
+        <h1 class="intro-title">无限爬塔</h1>
+        <p class="intro-text">每一层一道题。答得越高，伤害越小；生命归零，挑战结束。</p>
+        <ul class="rules-list">
+          <li>目标分从 250 随层数升到 650；得分低于目标时，差值变成伤害。</li>
+          <li>识别题使用分类树逐级选择；答到同一分支也能拿部分分。</li>
+          <li>25 秒内满分，60 秒后时间系数 0.5。完全答对会降低后续伤害系数。</li>
+          <li>每通过 5 层，在「回复生命 / 岩石护盾 / 提升生命上限」中选一项。</li>
+          <li>回到主页会自动保存进度，下次可以继续。</li>
+        </ul>
+        ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}。</div>` : ''}
+        <div class="intro-actions">
+          ${save ? `<button class="btn primary big" id="btnTowerContinue" type="button">继续上次挑战</button>
+            <button class="btn soft" id="btnTowerNew" type="button">重新开始</button>` : `<button class="btn primary big" id="btnTowerStart" type="button">开始挑战</button>`}
+          <button class="btn" id="btnTowerRank" type="button">查看爬塔榜</button>
+          <button class="btn soft" id="btnTowerHome" type="button">返回主页</button>
+        </div>
+      </div></div>`;
+    setView(html);
+    bindPageBack();
+    const home = $('#btnTowerHome'); if (home) home.addEventListener('click', goHome);
+    const rank = $('#btnTowerRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
+    const cont = $('#btnTowerContinue'); if (cont) cont.addEventListener('click', continueTower);
+    const start = $('#btnTowerStart'); if (start) start.addEventListener('click', () => startTower());
+    const fresh = $('#btnTowerNew'); if (fresh) fresh.addEventListener('click', () => {
+      if (window.confirm('重新开始会覆盖上次挑战，确定吗？')) startTower();
+    });
+  }
+
+  function startTower() {
+    const seed = (Math.random() * 0xFFFFFFFF) >>> 0;
+    const plan = buildTowerPlan(seed);
+    active = {
+      mode: 'tower',
+      difficulty: 'hard',
+      plan,
+      floor: 1,
+      hp: 1500,
+      maxHp: 1500,
+      shield: 0,
+      mitigation: 0,
+      totalScore: 0,
+      perfectCount: 0,
+      startedAt: 0,
+      answered: false,
+      _timerId: null,
+      _zone: null,
+    };
+    saveTowerState();
+    renderTowerQuestion();
+  }
+  function continueTower() {
+    const save = loadTowerSave();
+    if (!save) { showTowerIntro(); return; }
+    active = Object.assign({ mode: 'tower', difficulty: 'hard', startedAt: 0, answered: false, _timerId: null, _zone: null }, save);
+    renderTowerQuestion();
+  }
+
+  function towerHudHTML(g, target) {
+    const pct = Math.max(0, Math.min(100, g.hp / g.maxHp * 100));
+    const ratio = g.hp / g.maxHp;
+    const hpCls = ratio <= 0.3 ? 'low' : ratio <= 0.6 ? 'mid' : '';
+    return `<div class="hud-row">
+      <span class="hud-chip accent">第 <b>${fmt(g.floor)}</b> 层</span>
+      <span class="hud-chip">目标 <b>${fmt(target)}</b> 分</span>
+      <div class="hp-wrap"><div class="hp-track"><div class="hp-fill ${hpCls}" style="width:${pct.toFixed(1)}%"></div></div><span class="hp-text">${fmt(g.hp)} / ${fmt(g.maxHp)}</span></div>
+      <span class="hud-chip">护盾 <b>${fmt(g.shield)}</b></span>
+      <span class="hud-chip">伤害系数 <b>×${towerCoeff(g.floor, g.mitigation).toFixed(2)}</b></span>
+    </div>`;
+  }
+
+  function renderTowerQuestion() {
+    const g = active;
+    if (!g || g.mode !== 'tower') return;
+    const q = questionsById.get(g.plan[g.floor - 1]);
+    if (!q) { finishTower('ended'); return; }
+    const target = towerTarget(g.floor);
+    renderSoloQuestion({
+      title: '无限爬塔',
+      subtitle: `第 ${fmt(g.floor)} 层 · 目标 ${fmt(target)} 分 · 困难版`,
+      difficulty: 'hard',
+      question: q,
+      showTimer: true,
+      hudHTML: towerHudHTML(g, target),
+      onAnswer: handleTowerAnswer,
+    });
+  }
+
+  function handleTowerAnswer(selection) {
+    const g = active;
+    if (!g || g.mode !== 'tower') return;
+    const q = questionsById.get(g.plan[g.floor - 1]);
+    const elapsed = Date.now() - g.startedAt;
+    const res = evaluateQuestion(q, selection, elapsed, 'hard', true);
+    recordAnswerStats(q, res);
+    const target = towerTarget(g.floor);
+    const coeff = towerCoeff(g.floor, g.mitigation);
+    const rawDamage = Math.max(0, target - res.score);
+    const damage = Math.round(rawDamage * coeff);
+    const absorbed = Math.min(g.shield, damage);
+    g.shield -= absorbed;
+    g.hp = Math.max(0, g.hp - (damage - absorbed));
+    g.totalScore += res.score;
+    if (res.perfect) {
+      g.perfectCount += 1;
+      g.mitigation += 1;
+    }
+    const noteParts = [`生命 ${fmt(g.hp)} / ${fmt(g.maxHp)}`, `护盾 ${fmt(g.shield)}`];
+    if (absorbed > 0) noteParts.push(`护盾吸收了 ${fmt(absorbed)} 点伤害`);
+    if (res.perfect) noteParts.push('完全正确：后续伤害系数再降 0.05');
+    let actions;
+    if (g.hp <= 0) actions = [{ label: '查看结算', primary: true, onClick: () => finishTower('dead') }];
+    else if (g.floor % 5 === 0) actions = [{ label: '领取奖励', primary: true, onClick: showTowerReward }];
+    else actions = [{ label: '下一层', primary: true, onClick: advanceTower }];
+    openAnswerModal({
+      question: q,
+      result: res,
+      selection,
+      difficulty: 'hard',
+      headerRight: `第 ${fmt(g.floor)} 层`,
+      cells: [
+        { label: '本题得分', value: res.score, tone: 'accent' },
+        { label: '本层目标', value: target, tone: '' },
+        { label: '受到伤害', value: damage, tone: damage > 0 ? 'bad' : '' },
+      ],
+      note: noteParts.join(' · '),
+      showPaths: true,
+      actions,
+    });
+  }
+
+  function showTowerReward() {
+    const g = active;
+    if (!g || g.mode !== 'tower') return;
+    const heal = Math.min(g.maxHp - g.hp, Math.round(g.maxHp * 0.2));
+    const shieldAdd = Math.min(900 - g.shield, 300);
+    const options = [
+      { key: 'heal', title: `回复 ${fmt(Math.max(0, Math.round(g.maxHp * 0.2)))} 生命`, sub: heal > 0 ? `当前 ${fmt(g.hp)} / ${fmt(g.maxHp)}，最多不超过上限` : '生命已满，暂时用不上', disabled: heal <= 0 },
+      { key: 'shield', title: '获得 300 护盾', sub: shieldAdd > 0 ? `当前护盾 ${fmt(g.shield)}，护盾上限 900` : '护盾已满，暂时用不上', disabled: shieldAdd <= 0 },
+      { key: 'fortify', title: '生命上限 +200', sub: `并回复 200 生命（当前 ${fmt(g.hp)} / ${fmt(g.maxHp)}）`, disabled: false },
+    ];
+    openModal(`<div class="modal-card">
+      <div class="result-head"><span class="badge green">第 ${fmt(g.floor)} 层通过</span><span class="result-note">选择一项奖励</span></div>
+      <h2 class="result-answer">喘口气，继续往下</h2>
+      <p class="result-note">生命 ${fmt(g.hp)} / ${fmt(g.maxHp)} · 护盾 ${fmt(g.shield)} · 下一层目标 ${fmt(towerTarget(g.floor + 1))} 分</p>
+      <div class="choice-grid" style="margin-top:14px">
+        ${options.map((o) => `<button class="choice" type="button" data-reward="${o.key}" ${o.disabled ? 'disabled' : ''}><span class="choice-title">${o.title}</span><span class="choice-sub">${o.sub}</span></button>`).join('')}
+      </div>
+    </div>`, { dismissible: false });
+    $$('[data-reward]', modal).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const key = btn.getAttribute('data-reward');
+        if (key === 'heal') g.hp = Math.min(g.maxHp, g.hp + Math.round(g.maxHp * 0.2));
+        else if (key === 'shield') g.shield = Math.min(900, g.shield + 300);
+        else if (key === 'fortify') { g.maxHp += 200; g.hp = Math.min(g.maxHp, g.hp + 200); }
+        closeModal();
+        advanceTower();
+      });
+    });
+  }
+
+  function advanceTower() {
+    const g = active;
+    if (!g || g.mode !== 'tower') return;
+    if (g.floor >= g.plan.length) { finishTower('clear'); return; }
+    g.floor += 1;
+    saveTowerState();
+    renderTowerQuestion();
+  }
+
+  function finishTower(reason) {
+    const g = active;
+    if (!g || g.mode !== 'tower') return;
+    const floor = g.floor;
+    const totalScore = g.totalScore;
+    const perfectCount = g.perfectCount;
+    if (floor > (Number(towerBest.bestFloor) || 0)) {
+      towerBest = { bestFloor: floor, at: Date.now() };
+      saveJson(K.towerBest, towerBest);
+    }
+    LS.removeItem(K.towerSave);
+    active = null;
+    showTowerSummary({ reason, floor, totalScore, perfectCount });
+  }
+
+  function showTowerSummary(info) {
+    const best = Number(towerBest.bestFloor) || 0;
+    const title = info.reason === 'dead'
+      ? `在第 ${fmt(info.floor)} 层停住了`
+      : info.reason === 'clear' ? '登顶了' : '挑战结束';
+    setView(`${pageBarHTML('无限爬塔', '结算')}
+      <div class="summary-wrap"><div class="summary-card">
+        <div class="summary-head"><span class="badge ${info.reason === 'dead' ? 'red' : 'green'}">挑战结束</span><span class="badge dark">固定困难</span></div>
+        <h1 class="summary-title">${esc(title)}</h1>
+        <p class="summary-sub">${info.reason === 'dead' ? '生命耗尽，但已经走到这里了。' : '这一局结束了。'}</p>
+        <div class="metric-grid">
+          <div class="metric accent"><span class="value">${fmt(info.floor)}</span><span class="label">到达层数</span></div>
+          <div class="metric"><span class="value">${fmt(info.perfectCount)}</span><span class="label">满分命中</span></div>
+          <div class="metric"><span class="value">${fmt(info.totalScore)}</span><span class="label">累计得分</span></div>
+        </div>
+        <div class="rule-card">本地最高：<b>第 ${fmt(best)} 层</b>。${info.reason === 'dead' ? '下一次，先稳住血量再往上走。' : ''}</div>
+        <div class="summary-block"><h3>登记到爬塔榜</h3><div id="towerSubmitArea"></div></div>
+        <div class="summary-block">
+          <div class="summary-actions">
+            <button class="btn" id="btnTowerAgain" type="button">再来一次</button>
+            <button class="btn" id="btnTowerRank2" type="button">查看爬塔榜</button>
+            <span class="left"></span>
+            <button class="btn primary" id="btnTowerHome2" type="button">返回主页</button>
+          </div>
+        </div>
+      </div></div>`);
+    bindPageBack();
+    const home = $('#btnTowerHome2'); if (home) home.addEventListener('click', goHome);
+    const again = $('#btnTowerAgain'); if (again) again.addEventListener('click', startTower);
+    const rank = $('#btnTowerRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
+    const area = $('#towerSubmitArea');
+    if (area) mountTowerSubmitForm(area, { floor: info.floor, score: info.totalScore });
+  }
+
+  // ------------------------------------------------------------
+  // duo (same screen)
+  // ------------------------------------------------------------
+  function showDuoIntro() {
+    const html = `${pageBarHTML('双人同屏', '同一块屏幕上的 6 题对决')}
+      <div class="intro-wrap"><div class="intro-card">
+        <div class="intro-kicker">
+          <span class="badge dark">双人 · 6 题</span>
+          <span class="badge red">生命 1500</span>
+          <span class="badge blue">${esc(diffLabel())}</span>
+        </div>
+        <h1 class="intro-title">双人同屏</h1>
+        <p class="intro-text">两个人轮流在同一块屏幕上作答：各自有答题面板、各自有血条。适合课堂投屏或朋友并排玩。</p>
+        <ul class="rules-list">
+          <li>共 6 题，双方同时作答同一题；每回合按得分高低造成伤害。</li>
+          <li>第 4 回合起，伤害倍率每回合增加 0.5。</li>
+          <li>生命先归零的一方输；6 题结束未分胜负，则生命高者胜。</li>
+          <li>${difficulty === 'simple' ? '简单版：识别题为 10 选 1，时间上限 45 秒。' : '困难版：识别题使用分类树，时间上限 120 秒。'}</li>
+          <li>键盘也能对战：玩家 1 用 W/A/S/D 选择、空格确认；玩家 2 用方向键选择、Enter 确认。多选标签用左右键勾选。</li>
+          <li>每题答完后展示正确答案和解析；不记入个人错题本。</li>
+        </ul>
+        <div class="difficulty-panel" style="margin:8px 0 16px">
+          <div><span class="diff-label">本局难度</span><span class="hint">可在开始前切换</span></div>
+          ${difficultySegHTML()}
+        </div>
+        <div class="intro-actions">
+          <button class="btn primary big" id="btnDuoStart" type="button">开始对战</button>
+          <button class="btn soft" id="btnDuoHome" type="button">返回主页</button>
+        </div>
+      </div></div>`;
+    setView(html);
+    bindPageBack();
+    bindDifficultySeg(app, showDuoIntro);
+    const home = $('#btnDuoHome'); if (home) home.addEventListener('click', goHome);
+    const start = $('#btnDuoStart'); if (start) start.addEventListener('click', startDuo);
+  }
+
+  function startDuo() {
+    const questions = pickShowcaseQuestions('duo|' + Date.now() + '|' + Math.random());
+    if (!questions.length) { showDuoIntro(); return; }
+    active = {
+      mode: 'duo',
+      difficulty,
+      questions,
+      index: 0,
+      total: questions.length,
+      hp: [1500, 1500],
+      scores: [0, 0],
+      rounds: [],
+      startedAt: 0,
+      submitted: [null, null],
+      timeLimit: difficulty === 'simple' ? 45000 : 120000,
+      _timerId: null,
+      _zones: [],
+      _timeoutFired: false,
+      _completing: false,
+      _answered: false,
+    };
+    renderDuoQuestion();
+  }
+
+  function duoHpClass(ratio) {
+    return ratio <= 0.3 ? 'low' : ratio <= 0.6 ? 'mid' : '';
+  }
+
+  function renderDuoQuestion() {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    if (g.index >= g.total) { finishDuo(); return; }
+    const q = g.questions[g.index];
+    const media = questionMedia(q);
+    const hasMedia = !!media;
+    const stageCard = hasMedia
+      ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"><div class="stage-credit">图片来自开放授权素材或用户授权相册 · 答题后显示作者</div></div>`
+      : '';
+    const hpPanel = (i) => {
+      const ratio = g.hp[i] / 1500;
+      return `<div class="duo-hp-line"><div class="duo-hp-track"><div class="duo-hp-fill ${duoHpClass(ratio)}" id="duoHpFill${i}" style="width:${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%"></div></div><span class="duo-hp-text" id="duoHpText${i}">${fmt(g.hp[i])}</span></div>`;
+    };
+    const playerPanel = (i) => `<section class="duo-player ${i === 0 ? 'p1' : 'p2'}" id="duoPlayer${i}">
+      <div class="duo-head"><span class="duo-name">玩家 ${i + 1}</span><span class="duo-status" id="duoStatus${i}">作答中…</span></div>
+      <div class="duo-keyhint">${i === 0 ? 'W A S D 选择 · 空格确认' : '↑ ↓ ← → 选择 · Enter 确认'}</div>
+      ${hpPanel(i)}
+      <div class="duo-score">总分 <b>${fmt(g.scores[i])}</b></div>
+      <div class="duo-answer" id="duoAnswer${i}"><div class="zone-loading">准备中…</div></div>
+    </section>`;
+    const html = `<div class="game">
+      <div class="game-bar">
+        <button class="back-btn" id="gameBack" type="button">← 返回</button>
+        <div class="game-title">双人同屏<small>第 ${g.index + 1} / ${g.total} 题 · ${esc(diffLabel(g.difficulty))}</small></div>
+        <div class="game-right"><span class="timer" id="duoTimer">${Math.ceil(g.timeLimit / 1000)}s</span></div>
+      </div>
+      <div class="duo-board">
+        <section class="duo-stage" aria-label="题目">
+          ${stageCard}
+          <div class="prompt ${q.type === 'know' ? 'small' : ''}">${esc(q.prompt)}</div>
+        </section>
+        ${playerPanel(0)}
+        ${playerPanel(1)}
+      </div>
+    </div>`;
+    const token = setView(html);
+    const back = $('#gameBack');
+    if (back) back.addEventListener('click', goHome);
+    g.startedAt = 0;
+    g.submitted = [null, null];
+    g._zones = [];
+    g._timeoutFired = false;
+    g._completing = false;
+    g._answered = false;
+    g._timerId = null;
+
+    preloadQuestion(q).then(() => {
+      if (!isCurrent(token) || active !== g) return;
+      g.startedAt = Date.now();
+      for (let i = 0; i < 2; i++) {
+        const zoneEl = document.getElementById('duoAnswer' + i);
+        if (!zoneEl) continue;
+        g._zones[i] = createAnswerZone(zoneEl, q, {
+          difficulty: g.difficulty,
+          keymap: i === 0
+            ? { up: ['w', 'W'], down: ['s', 'S'], left: ['a', 'A'], right: ['d', 'D'], confirm: [' ', 'Spacebar'] }
+            : { up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], confirm: ['Enter'] },
+          onSubmit: (selection) => handleDuoPlayerSubmit(i, selection),
+        });
+      }
+      startDuoCountdown(g);
+    });
+  }
+
+  function startDuoCountdown(g) {
+    if (!g || g.mode !== 'duo') return;
+    const el = document.getElementById('duoTimer');
+    const update = () => {
+      if (!el) return;
+      const remaining = Math.max(0, g.timeLimit - (Date.now() - g.startedAt));
+      el.textContent = '剩余 ' + Math.ceil(remaining / 1000) + 's';
+      el.classList.remove('late', 'verylate');
+      if (remaining <= 10000) el.classList.add('verylate');
+      else if (remaining <= Math.min(30000, g.timeLimit / 2)) el.classList.add('late');
+      if (remaining <= 0 && !g._timeoutFired) {
+        g._timeoutFired = true;
+        for (let i = 0; i < 2; i++) {
+          if (!g.submitted[i] && g._zones[i]) g._zones[i].submitTimeout();
+        }
+      }
+    };
+    update();
+    g._timerId = setInterval(update, 250);
+    addCleanup(() => {
+      if (g._timerId) clearInterval(g._timerId);
+    });
+  }
+
+  function handleDuoPlayerSubmit(i, selection) {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    if (g.submitted[i]) return;
+    g.submitted[i] = { selection, elapsed: Math.max(0, Date.now() - g.startedAt) };
+    const status = document.getElementById('duoStatus' + i);
+    if (status) {
+      status.textContent = selection === null || selection === undefined ? '超时' : '已提交';
+      status.classList.add(selection === null || selection === undefined ? '' : 'ok');
+    }
+    if (g.submitted[0] && g.submitted[1]) completeDuoRound();
+  }
+
+  function completeDuoRound() {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    if (g._completing) return;
+    g._completing = true;
+    stopTimer(g);
+    const q = g.questions[g.index];
+    const results = [0, 1].map((i) => evaluateQuestion(
+      q,
+      g.submitted[i] ? g.submitted[i].selection : null,
+      g.submitted[i] ? g.submitted[i].elapsed : Date.now() - g.startedAt,
+      g.difficulty,
+      true,
+    ));
+    const roundNumber = g.index + 1;
+    const damageMult = 1 + Math.max(0, roundNumber - 3) * 0.5;
+    const scoreDiff = Math.abs(results[0].score - results[1].score);
+    let damage = 0;
+    let loser = null;
+    if (results[0].score < results[1].score) { loser = 0; damage = Math.round(scoreDiff * damageMult); }
+    else if (results[1].score < results[0].score) { loser = 1; damage = Math.round(scoreDiff * damageMult); }
+    if (loser !== null) g.hp[loser] = Math.max(0, g.hp[loser] - damage);
+    g.scores[0] += results[0].score;
+    g.scores[1] += results[1].score;
+    g.rounds.push({
+      round: roundNumber,
+      scores: [results[0].score, results[1].score],
+      damage,
+      loser,
+      hp: g.hp.slice(),
+    });
+    const over = g.hp[0] <= 0 || g.hp[1] <= 0 || g.index + 1 >= g.total;
+    const badge = (res) => res.perfect ? '完全正确' : res.base > 0 ? '部分正确' : '未答对';
+    const line = (i) => `<div class="result-line"><b>玩家 ${i + 1}：</b>${esc(selectionText(q, g.submitted[i] ? g.submitted[i].selection : null))} · ${badge(results[i])} · +${fmt(results[i].score)}</div>`;
+    const damageLine = loser === null
+      ? '本轮双方得分相同，没有造成伤害。'
+      : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（伤害倍率 ×${damageMult.toFixed(1)}）。`;
+    const en = answerEn(q);
+    const html = `<div class="modal-card">
+      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(diffLabel(g.difficulty))}</span></div>
+      <h2 class="result-answer">${esc(answerText(q))}</h2>
+      ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
+      ${line(0)}
+      ${line(1)}
+      <div class="result-score-grid">
+        <div class="score-cell accent"><span>玩家 1 得分</span><b>${fmt(results[0].score)}</b></div>
+        <div class="score-cell accent"><span>玩家 2 得分</span><b>${fmt(results[1].score)}</b></div>
+        <div class="score-cell ${damage > 0 ? 'bad' : ''}"><span>本回合伤害</span><b>${fmt(damage)}</b></div>
+      </div>
+      <div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} · 玩家 2 ${fmt(g.hp[1])} <span class="result-note">· ${damageLine}</span></div>
+      <div class="explain">${esc(q.explanation || '')}</div>
+      ${q.source ? `<div class="result-note" style="margin-top:8px">题目来源：${esc(q.source)}</div>` : ''}
+      ${itemCreditHTML(q)}
+      <div class="modal-actions"><button class="btn primary" type="button" id="duoNextBtn">${over ? '查看战报' : '下一题'}</button></div>
+    </div>`;
+    openModal(html, { dismissible: false });
+    $('#duoNextBtn', modal).addEventListener('click', () => {
+      closeModal();
+      if (over) finishDuo();
+      else { g.index += 1; g._completing = false; renderDuoQuestion(); }
+    });
+  }
+
+  function finishDuo() {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    let winner;
+    if (g.hp[0] <= 0 && g.hp[1] <= 0) winner = '平局';
+    else if (g.hp[0] <= 0) winner = '玩家 2 获胜';
+    else if (g.hp[1] <= 0) winner = '玩家 1 获胜';
+    else if (g.hp[0] > g.hp[1]) winner = '玩家 1 获胜';
+    else if (g.hp[1] > g.hp[0]) winner = '玩家 2 获胜';
+    else if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
+    else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
+    else winner = '平局';
+    const summary = {
+      winner,
+      hp: g.hp.slice(),
+      scores: g.scores.slice(),
+      rounds: g.rounds.length,
+      total: g.total,
+      difficulty: g.difficulty,
+    };
+    active = null;
+    setView(`${pageBarHTML('双人同屏', '战报')}
+      <div class="summary-wrap"><div class="summary-card">
+        <div class="summary-head"><span class="badge ${summary.winner === '平局' ? 'plain' : 'green'}">对战结束</span><span class="badge dark">${esc(diffLabel(summary.difficulty))}</span></div>
+        <h1 class="summary-title">${esc(summary.winner)}</h1>
+        <p class="summary-sub">双方共完成 ${summary.rounds} / ${summary.total} 回合</p>
+        <div class="metric-grid">
+          <div class="metric accent"><span class="value">${fmt(summary.scores[0])}</span><span class="label">玩家 1 总分</span></div>
+          <div class="metric accent"><span class="value">${fmt(summary.scores[1])}</span><span class="label">玩家 2 总分</span></div>
+          <div class="metric"><span class="value">${fmt(summary.hp[0])} : ${fmt(summary.hp[1])}</span><span class="label">剩余生命</span></div>
+        </div>
+        <div class="rule-card">玩家 1 剩余生命 <b>${fmt(summary.hp[0])}</b>，玩家 2 剩余生命 <b>${fmt(summary.hp[1])}</b>。</div>
+        <div class="summary-actions">
+          <button class="btn primary" id="btnDuoAgain" type="button">再来一局</button>
+          <button class="btn" id="btnDuoChange" type="button">切换难度</button>
+          <span class="left"></span>
+          <button class="btn soft" id="btnDuoHome2" type="button">返回主页</button>
+        </div>
+      </div></div>`);
+    bindPageBack();
+    const home = $('#btnDuoHome2'); if (home) home.addEventListener('click', goHome);
+    const again = $('#btnDuoAgain'); if (again) again.addEventListener('click', startDuo);
+    const change = $('#btnDuoChange'); if (change) change.addEventListener('click', showDuoIntro);
+  }
+
+  // ------------------------------------------------------------
+  // cloud leaderboard (Supabase RPC)
+  // ------------------------------------------------------------
+  function cleanNickname(name) {
+    return String(name == null ? '' : name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
+  }
+  function cloudReady() {
+    const url = String(CONFIG.SUPABASE_URL || '');
+    const key = String(CONFIG.SUPABASE_ANON_KEY || '');
+    return !!(url && key && !url.includes('PASTE') && !key.includes('PASTE'));
+  }
+  async function rpc(name, args) {
+    if (!cloudReady()) throw new Error('排行榜服务未配置');
+    const controller = new AbortController();
+    const to = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + '/rest/v1/rpc/' + name, {
+        method: 'POST',
+        headers: {
+          apikey: String(CONFIG.SUPABASE_ANON_KEY),
+          Authorization: 'Bearer ' + String(CONFIG.SUPABASE_ANON_KEY),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(args || {}),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        let detail = text;
+        try {
+          const j = JSON.parse(text);
+          detail = j.message || j.hint || text;
+        } catch (e) { /* keep raw */ }
+        throw new Error(String(detail || ('HTTP ' + res.status)).slice(0, 240));
+      }
+      try { return text ? JSON.parse(text) : null; } catch (e) { return null; }
+    } finally {
+      clearTimeout(to);
+    }
+  }
+
+  function mountDailySubmitForm(container, record) {
+    if (!cloudReady()) {
+      container.innerHTML = '<div class="nick-hint">排行榜服务未配置，本地成绩已保存。</div>';
+      return;
+    }
+    if (record.submitted) {
+      container.innerHTML = '<div class="status-line ok">已登记到每日排行榜。</div>';
+      return;
+    }
+    container.innerHTML = `<form class="nick-row" id="dailyNickForm" autocomplete="off">
+      <input class="nick-input" id="dailyNickInput" maxlength="16" placeholder="起个昵称上每日榜" value="${esc(nickname)}">
+      <button class="btn primary" type="submit">登记到排行榜</button>
+    </form>
+    <div class="nick-hint">同一昵称同一天只记录第一次成绩。昵称会公开展示。</div>
+    <div class="status-line" id="dailySubmitStatus"></div>`;
+    const form = $('#dailyNickForm', container);
+    const input = $('#dailyNickInput', container);
+    const status = $('#dailySubmitStatus', container);
+    const btn = form.querySelector('button[type="submit"]');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = cleanNickname(input.value);
+      if (!name) {
+        status.className = 'status-line err';
+        status.textContent = '请输入昵称（1–16 个字符）。';
+        return;
+      }
+      nickname = name;
+      saveJson(K.nickname, nickname);
+      btn.disabled = true;
+      input.disabled = true;
+      status.className = 'status-line';
+      status.textContent = '正在登记…';
+      try {
+        const res = await rpc('rg_submit_daily', {
+          p_day: record.date,
+          p_difficulty: 'hard',
+          p_nickname: name,
+          p_score: Math.round(record.score),
+          p_correct: Math.round(record.correct),
+          p_total: Math.round(record.total),
+          p_duration_ms: Math.round(record.durationMs || 0),
+        });
+        record.submitted = true;
+        saveJson(K.daily, dailyRecords);
+        status.className = 'status-line ok';
+        if (res && res.is_new === false) {
+          status.textContent = '这个昵称今天已经登记过，榜上成绩是 ' + fmt(res.score) + ' 分。';
+        } else {
+          status.textContent = '已登记！昵称：' + name + ' · ' + fmt(record.score) + ' 分';
+        }
+      } catch (err) {
+        btn.disabled = false;
+        input.disabled = false;
+        status.className = 'status-line err';
+        status.textContent = '登记失败：' + (err && err.message ? err.message : '网络错误');
+        console.warn('daily submit failed:', err);
+      }
+    });
+  }
+
+  function mountTowerSubmitForm(container, info) {
+    if (!cloudReady()) {
+      container.innerHTML = '<div class="nick-hint">排行榜服务未配置，本地最高层数已保存。</div>';
+      return;
+    }
+    container.innerHTML = `<form class="nick-row" id="towerNickForm" autocomplete="off">
+      <input class="nick-input" id="towerNickInput" maxlength="16" placeholder="起个昵称上爬塔榜" value="${esc(nickname)}">
+      <button class="btn primary" type="submit">登记到排行榜</button>
+    </form>
+    <div class="nick-hint">爬塔榜只保留每个昵称的最高层数。</div>
+    <div class="status-line" id="towerSubmitStatus"></div>`;
+    const form = $('#towerNickForm', container);
+    const input = $('#towerNickInput', container);
+    const status = $('#towerSubmitStatus', container);
+    const btn = form.querySelector('button[type="submit"]');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = cleanNickname(input.value);
+      if (!name) {
+        status.className = 'status-line err';
+        status.textContent = '请输入昵称（1–16 个字符）。';
+        return;
+      }
+      nickname = name;
+      saveJson(K.nickname, nickname);
+      btn.disabled = true;
+      input.disabled = true;
+      status.className = 'status-line';
+      status.textContent = '正在登记…';
+      try {
+        const res = await rpc('rg_submit_tower', {
+          p_nickname: name,
+          p_difficulty: 'hard',
+          p_floor: Math.round(info.floor),
+          p_score: Math.round(info.score || 0),
+        });
+        status.className = 'status-line ok';
+        if (res && res.floor > info.floor) {
+          status.textContent = '已登记；服务器上这个昵称的最高成绩是第 ' + fmt(res.floor) + ' 层。';
+        } else if (res && res.is_new === false) {
+          status.textContent = '已登记；这个昵称的最高成绩仍是第 ' + fmt(res.floor) + ' 层。';
+        } else {
+          status.textContent = '已登记！昵称：' + name + ' · 第 ' + fmt(info.floor) + ' 层';
+        }
+      } catch (err) {
+        btn.disabled = false;
+        input.disabled = false;
+        status.className = 'status-line err';
+        status.textContent = '登记失败：' + (err && err.message ? err.message : '网络错误');
+        console.warn('tower submit failed:', err);
+      }
+    });
+  }
+
+  function showLeaderboard(kind) {
+    const isDaily = kind === 'daily';
+    const day = todayStr();
+    const title = isDaily ? '每日挑战排行榜' : '无限爬塔排行榜';
+    const sub = isDaily ? `${dateLabel(day)} · 困难版 · 前 50 名` : '固定困难 · 前 50 名';
+    setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限爬塔', '排行榜')}
+      <div class="leaderboard-wrap"><div class="leaderboard-card">
+        <div class="leader-head">
+          <div><h1 class="leader-title">${title}</h1><p class="leader-sub">${esc(sub)}</p></div>
+          <div class="leader-actions"><button class="btn small" id="boardRefresh" type="button">刷新</button></div>
+        </div>
+        <div id="boardBody"><div class="loading">正在读取排行榜…</div></div>
+        <div class="board-note">昵称由玩家自己填写，榜单不验证身份；题目评分在浏览器完成。每日挑战同一昵称只保留当天第一次成绩。</div>
+      </div></div>`);
+    bindPageBack();
+    const token = navToken;
+    async function load() {
+      const body = $('#boardBody');
+      if (!body) return;
+      body.innerHTML = '<div class="loading">正在读取排行榜…</div>';
+      if (!cloudReady()) {
+        body.innerHTML = '<div class="error">排行榜服务未配置。</div>';
+        return;
+      }
+      try {
+        const rows = isDaily
+          ? await rpc('rg_daily_leaderboard', { p_day: day, p_difficulty: 'hard', p_limit: 50 })
+          : await rpc('rg_tower_leaderboard', { p_difficulty: 'hard', p_limit: 50 });
+        if (token !== navToken) return;
+        const list = Array.isArray(rows) ? rows : [];
+        if (!list.length) {
+          body.innerHTML = '<div class="empty">还没有人上榜，去抢第一吧。</div>';
+          return;
+        }
+        const rowsHtml = list.map((r) => {
+          if (isDaily) {
+            return `<tr>
+              <td class="col-rank ${Number(r.rank) <= 3 ? 'top' : ''}">${fmt(r.rank)}</td>
+              <td class="col-name">${esc(r.nickname)}</td>
+              <td class="col-score">${fmt(r.score)}</td>
+              <td class="col-meta optional">${fmt(r.correct)} / ${fmt(r.total)}</td>
+              <td class="col-meta optional">${r.duration_ms == null ? '—' : fmtDuration(r.duration_ms)}</td>
+            </tr>`;
+          }
+          return `<tr>
+            <td class="col-rank ${Number(r.rank) <= 3 ? 'top' : ''}">${fmt(r.rank)}</td>
+            <td class="col-name">${esc(r.nickname)}</td>
+            <td class="col-score">第 ${fmt(r.floor)} 层</td>
+            <td class="col-meta optional">${fmt(r.score)} 分</td>
+          </tr>`;
+        }).join('');
+        body.innerHTML = isDaily
+          ? `<table class="leader-table"><thead><tr><th>#</th><th>昵称</th><th>得分</th><th class="optional">满分命中</th><th class="optional">用时</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
+          : `<table class="leader-table"><thead><tr><th>#</th><th>昵称</th><th>到达层数</th><th class="optional">累计得分</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+        if (list.length === 1) {
+          body.insertAdjacentHTML('beforeend', '<div class="board-note">目前只有 1 条记录。</div>');
+        }
+      } catch (err) {
+        if (token !== navToken) return;
+        body.innerHTML = '<div class="error">读取失败：' + esc(err && err.message ? err.message : '网络错误') + '</div>';
+        console.warn('leaderboard failed:', err);
+      }
+    }
+    const refresh = $('#boardRefresh');
+    if (refresh) refresh.addEventListener('click', load);
+    load();
+  }
+
+  // ------------------------------------------------------------
+  // stats modal
+  // ------------------------------------------------------------
+  function openStatsModal() {
+    const total = Number(stats.total) || 0;
+    const correct = Number(stats.correct) || 0;
+    const rate = total ? Math.round(correct / total * 100) : 0;
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'knowledge'];
+    const rows = cats.map((cat) => {
+      const c = stats.categories[cat] || { total: 0, correct: 0 };
+      if (!c.total) return '';
+      const pct = c.total ? Math.round(c.correct / c.total * 100) : 0;
+      return `<div class="stat-row"><span class="stat-name">${CAT_LABEL[cat]}</span><div class="stat-bar"><span style="width:${pct}%"></span></div><span class="stat-val">${fmt(c.correct)} / ${fmt(c.total)} · ${pct}%</span></div>`;
+    }).join('');
+    const wrongCount = validWrongQuestionIds().length;
+    openModal(`<div class="modal-card wide">
+      <div class="modal-top"><h2 style="margin:0;font-size:27px;font-weight:900">我的记录</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <p class="muted" style="margin:4px 0 10px;font-size:13px">这里只保存本机浏览器里的统计，不需要登录。</p>
+      <div class="metric-grid">
+        <div class="metric accent"><span class="value">${fmt(total)}</span><span class="label">累计答题</span></div>
+        <div class="metric"><span class="value">${fmt(correct)}</span><span class="label">完全正确</span></div>
+        <div class="metric"><span class="value">${rate}%</span><span class="label">正确率</span></div>
+      </div>
+      <div class="section-label">分项记录</div>
+      ${rows ? `<div class="stat-list">${rows}</div>` : '<div class="empty">还没有答题记录。去训练场或每日挑战做几题吧。</div>'}
+      <div class="rule-card">错题本现有 <b>${fmt(wrongCount)}</b> 道 · 本地爬塔最高 <b>第 ${fmt(Number(towerBest.bestFloor) || 0)} 层</b></div>
+      <form class="summary-block" id="statsNickForm" autocomplete="off">
+        <h3>排行榜昵称</h3>
+        <div class="nick-row"><input class="nick-input" id="statsNickInput" maxlength="16" placeholder="输入昵称" value="${esc(nickname)}"><button class="btn small" type="submit">保存昵称</button></div>
+        <div class="status-line" id="statsNickStatus"></div>
+      </form>
+      <div class="modal-actions"><button class="btn primary" type="button" data-modal-close>关闭</button></div>
+    </div>`, { dismissible: true });
+    const form = $('#statsNickForm', modal);
+    const input = $('#statsNickInput', modal);
+    const status = $('#statsNickStatus', modal);
+    if (form) form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = cleanNickname(input.value);
+      if (!name) {
+        status.className = 'status-line err';
+        status.textContent = '请输入昵称（1–16 个字符）。';
+        return;
+      }
+      nickname = name;
+      saveJson(K.nickname, nickname);
+      status.className = 'status-line ok';
+      status.textContent = '昵称已保存。下次登记榜单时会使用它。';
+    });
+  }
+
+  // ------------------------------------------------------------
+  // credits modal
+  // ------------------------------------------------------------
+  function openCreditsModal() {
+    const groups = [
+      ['mineral', '矿物'],
+      ['rock', '岩石'],
+      ['structure', '地质构造'],
+      ['fossil', '古生物'],
+      ['weather', '大气与天气'],
+      ['meteorite', '陨石'],
+    ];
+    const sections = groups.map(([type, label]) => {
+      const items = BANK.items.filter((it) => it.type === type).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+      const lines = items.map((it) => {
+        const im = it.images && it.images[0];
+        if (!im) return '';
+        const lic = im.licenseUrl
+          ? `<a href="${esc(im.licenseUrl)}" target="_blank" rel="noopener">${esc(im.license || '开放许可')}</a>`
+          : esc(im.license || '开放许可');
+        const src = im.sourceUrl
+          ? `<a href="${esc(im.sourceUrl)}" target="_blank" rel="noopener">${esc(im.sourceName || '来源')}</a>`
+          : esc(im.sourceName || '未注明来源');
+        return `<div class="credit-item"><b>${esc(it.name)}</b> · ${esc(im.author || 'Wikimedia Commons 贡献者')} · ${lic} · ${src}</div>`;
+      }).join('');
+      return `<details ${type === 'mineral' ? 'open' : ''}><summary style="cursor:pointer;font-weight:900;padding:8px 0">${label} · ${fmt(items.length)} 张</summary>${lines}</details>`;
+    }).join('');
+    openModal(`<div class="modal-card wide">
+      <div class="modal-top"><h2 style="margin:0;font-size:27px;font-weight:900">图片来源与许可</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <p class="credit-note">本题库的知识题与解析由 RockGuessr 编写/整理；图像题主要收录明确标注为 CC0、CC BY、CC BY-SA 或公有领域的图片（来源包括 Wikimedia Commons 和部分 iNaturalist 观察照片），以及经用户授权使用的 2026 年 7 月南京相册照片。每张图的作者、许可和来源都可在下方逐项查看。矿物、岩石的部分结构化资料来自 Wikidata（CC0），古生物分类资料参考公开分类学资料。图片经过缩放压缩，原图请查看来源链接。</p>
+      <div class="credits-list">${sections}</div>
+      <div class="modal-actions">
+        ${CONFIG.REPO_URL ? `<a class="btn small" href="${esc(CONFIG.REPO_URL)}" target="_blank" rel="noopener">GitHub 仓库</a>` : ''}
+        <button class="btn primary" type="button" data-modal-close>关闭</button>
+      </div>
+    </div>`, { dismissible: true });
+  }
+
+  // ------------------------------------------------------------
+  // boot
+  // ------------------------------------------------------------
+  function init() {
+    // safety: drop stale daily records older than 120 days
+    try {
+      const keys = Object.keys(dailyRecords);
+      if (keys.length > 180) {
+        const cutoff = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+        for (const k of keys) if (k < cutoff) delete dailyRecords[k];
+        saveJson(K.daily, dailyRecords);
+      }
+    } catch (e) { /* noop */ }
+    showHome();
+  }
+
+  init();
+})();
