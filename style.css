@@ -87,6 +87,18 @@ img { max-width: 100%; display: block; }
 .diff-btn:hover:not(.active) { background: var(--paper-2); color: var(--ink); }
 .difficulty-panel .diff-label { font-weight: 900; font-size: 14px; }
 
+.bank-panel {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  border: 1.5px solid var(--hair); border-radius: var(--radius); background: var(--paper);
+  padding: 11px 14px; margin: 0 0 16px; box-shadow: var(--shadow);
+}
+.bank-panel-title { font-weight: 900; font-size: 14px; }
+.bank-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.bank-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 800; font-size: 13px; }
+.bank-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.bank-check em { font-style: normal; color: var(--muted); font-size: 11px; font-weight: 700; }
+.bank-summary { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+
 .home-guide {
   display: grid; gap: 7px; margin-bottom: 18px; padding: 12px 16px;
   border: 1px solid var(--hair); border-radius: var(--radius); background: var(--paper-2);
@@ -413,7 +425,21 @@ img { max-width: 100%; display: block; }
 .duo-hp-fill.low { background: var(--red); }
 .duo-hp-text { font-size: 11px; font-weight: 900; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .duo-score { font-size: 11px; color: var(--muted); font-weight: 800; }
+.duo-shield { font-size: 10px; font-weight: 900; color: var(--blue); white-space: nowrap; }
 .duo-answer { min-width: 0; }
+.duo-mode-grid, .duo-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.duo-mode-grid .choice, .duo-rule-grid .choice { min-height: 100%; }
+.duo-finite { margin: 4px 0 6px; }
+.duo-round-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; font-weight: 800; margin: 8px 0 12px; }
+.duo-round-row input { width: 84px; border: 1.5px solid var(--hair); border-radius: 9px; background: var(--paper); padding: 7px 9px; font-size: 14px; font-weight: 800; color: var(--ink); }
+.duo-rule-note { margin: 4px 0 6px; padding: 10px 13px; border: 1.5px solid #d9c7a2; border-radius: 12px; background: var(--amber-soft); font-size: 12px; line-height: 1.55; color: var(--muted); }
+.duo-reward-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.duo-reward-card { border: 1.5px solid var(--hair); border-radius: 13px; background: var(--paper-2); padding: 12px; }
+.duo-reward-card h3 { margin: 0 0 9px; font-size: 15px; font-weight: 900; }
+.duo-reward-card .choice-grid { gap: 7px; }
+.duo-reward-card .choice { padding: 9px 10px; }
+.duo-reward-card .choice-title { font-size: 13px; }
+.duo-reward-card .choice-sub { font-size: 11px; }
 .duo-player .options { grid-template-columns: 1fr; gap: 6px; }
 .duo-player .option { min-height: 38px; padding: 7px 9px; font-size: 12px; border-radius: 9px; }
 .duo-player .option .opt-letter { width: 19px; height: 19px; font-size: 10px; }
@@ -433,6 +459,8 @@ img { max-width: 100%; display: block; }
 }
 @media (max-width: 700px) {
   .app { padding: 16px 14px 34px; }
+  .duo-mode-grid, .duo-rule-grid, .duo-reward-grid { grid-template-columns: 1fr; }
+  .duo-round-row input { width: 74px; }
   .topbar { align-items: flex-start; margin-bottom: 22px; }
   .brand-title { font-size: 20px; }
   .brand-sub { letter-spacing: 1.2px; font-size: 10px; }

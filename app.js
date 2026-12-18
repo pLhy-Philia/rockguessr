@@ -41,6 +41,9 @@
     towerBest: 'rg_tower_best_v1',
     trainingPrefs: 'rg_training_prefs_v1',
     knowledgeMode: 'rg_knowledge_mode_v1',
+    bankPrefs: 'rg_bank_prefs_v1',
+    duoPrefs: 'rg_duo_prefs_v1',
+    recentBases: 'rg_recent_bases_v1',
     authUser: 'rg_auth_user_v1',
   };
 
@@ -61,7 +64,7 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
-  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '地质图', knowledge: '知识题', all: '全部', wrong: '错题本' };
+  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '地质图', knowledge: '地科奥赛', all: '全部', wrong: '错题本' };
   const VARIANT_LABEL = {
     id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
     cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征', map: '读图',
@@ -72,7 +75,23 @@
   // state & indexes
   // ------------------------------------------------------------
   let difficulty = loadJson(K.difficulty, 'hard') === 'simple' ? 'simple' : 'hard';
-  let knowledgeMode = loadJson(K.knowledgeMode, false) === true;
+  let bankPrefs = loadJson(K.bankPrefs, null);
+  if (!bankPrefs || typeof bankPrefs !== 'object') {
+    // 老版本只有“知识题”开关；迁移时保留它的选择。
+    const legacyKnowledge = loadJson(K.knowledgeMode, false) === true;
+    bankPrefs = { image: true, olympiad: legacyKnowledge };
+  }
+  bankPrefs = { image: bankPrefs.image !== false, olympiad: !!bankPrefs.olympiad };
+  if (!bankPrefs.image && !bankPrefs.olympiad) bankPrefs.image = true;
+  let recentBaseList = loadJson(K.recentBases, []);
+  if (!Array.isArray(recentBaseList)) recentBaseList = [];
+  let duoPrefs = loadJson(K.duoPrefs, null);
+  if (!duoPrefs || typeof duoPrefs !== 'object') duoPrefs = {};
+  duoPrefs = {
+    mode: duoPrefs.mode === 'finite' ? 'finite' : 'infinite',
+    rounds: Math.max(1, Math.min(100, Number(duoPrefs.rounds) || 6)),
+    hpRule: duoPrefs.hpRule === 'perRound' ? 'perRound' : 'cumulative',
+  };
   let authUser = IS_OFFLINE_BUILD ? null : loadJson(K.authUser, null);
   if (!authUser || typeof authUser !== 'object' || !authUser.jwt) authUser = null;
   let authBusy = false;
@@ -114,6 +133,80 @@
   }
   for (const cat of Object.keys(catalog)) catalog[cat].sort((a, b) => a.localeCompare(b));
 
+  // ------------------------------------------------------------
+  // question banks (image / olympiad)
+  // ------------------------------------------------------------
+  function isOlympiadQuestion(q) {
+    return !!q && q.category === 'knowledge';
+  }
+  function imageBankBaseIds() {
+    return Object.keys(catalog)
+      .filter((cat) => cat !== 'knowledge')
+      .flatMap((cat) => catalog[cat]);
+  }
+  function knowledgeBankBaseIds() {
+    return (catalog.knowledge || []).slice();
+  }
+  function bankBaseIds(bank) {
+    if (bank === 'olympiad') return knowledgeBankBaseIds();
+    return imageBankBaseIds();
+  }
+  function bankModeFromPrefs() {
+    if (bankPrefs.image && bankPrefs.olympiad) return 'mixed';
+    return bankPrefs.olympiad ? 'olympiad' : 'image';
+  }
+  function bankModeLabel(mode) {
+    if (mode === 'olympiad') return '地科奥赛练习';
+    if (mode === 'mixed') return '图片猜谜 + 地科奥赛练习';
+    return '图片猜谜';
+  }
+  function bankModeShortLabel(mode) {
+    if (mode === 'olympiad') return '地科奥赛';
+    if (mode === 'mixed') return '混合';
+    return '图片猜谜';
+  }
+  function questionMatchesBankMode(q, mode) {
+    const m = mode || bankModeFromPrefs();
+    if (m === 'mixed') return true;
+    return m === 'olympiad' ? isOlympiadQuestion(q) : !isOlympiadQuestion(q);
+  }
+  function questionCountForBank(bank) {
+    return BANK.questions.filter((q) => bank === 'olympiad' ? isOlympiadQuestion(q) : !isOlympiadQuestion(q)).length;
+  }
+  function saveBankPrefs() { saveJson(K.bankPrefs, bankPrefs); }
+  function bankSelectorHTML() {
+    const mode = bankModeFromPrefs();
+    const note = mode === 'mixed'
+      ? '两个题库混合抽题'
+      : mode === 'olympiad'
+        ? '当前只抽地科奥赛题'
+        : '当前只抽图片猜谜题';
+    return `<div class="bank-panel" role="group" aria-label="题库选择">
+      <div class="bank-panel-title">题库</div>
+      <div class="bank-checks">
+        <label class="bank-check"><input type="checkbox" data-bank="image" ${bankPrefs.image ? 'checked' : ''}><span>图片猜谜</span><em>${fmt(questionCountForBank('image'))} 题</em></label>
+        <label class="bank-check"><input type="checkbox" data-bank="olympiad" ${bankPrefs.olympiad ? 'checked' : ''}><span>地科奥赛练习</span><em>${fmt(questionCountForBank('olympiad'))} 题</em></label>
+      </div>
+      <div class="bank-summary">${note} · 至少保留一个题库</div>
+    </div>`;
+  }
+  function bindBankSelector(onChange) {
+    $$('input[data-bank]', app).forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const next = Object.assign({}, bankPrefs, { [cb.getAttribute('data-bank')]: cb.checked });
+        if (!next.image && !next.olympiad) {
+          cb.checked = true;
+          const summary = $('.bank-summary', app);
+          if (summary) summary.textContent = '至少保留一个题库';
+          return;
+        }
+        bankPrefs = next;
+        saveBankPrefs();
+        if (onChange) onChange();
+      });
+    });
+  }
+
   function normalizeStats(s) {
     if (!s || typeof s !== 'object') return { total: 0, correct: 0, categories: {} };
     return {
@@ -127,7 +220,7 @@
   function validWrongQuestionIds() {
     return wrongBook.filter((id) => {
       const q = questionsById.get(id);
-      return q && (knowledgeMode || q.category !== 'knowledge');
+      return q && questionMatchesBankMode(q);
     });
   }
   function addWrong(qid) {
@@ -234,7 +327,7 @@
   function footHTML() {
     const c = BANK.counts || {};
     return `<footer class="home-foot">
-      <span>${fmt(c.specimens)} 个图像母题 · ${fmt(c.questions)} 道题</span><span class="dot"></span>
+      <span>${fmt(c.specimens)} 个图像母题 · ${fmt(c.questions)} 道题（含 ${fmt(c.knowledge)} 道地科奥赛题）</span><span class="dot"></span>
       <a href="#" id="footCredits">图片来源</a>
       ${IS_OFFLINE_BUILD ? '' : '<span class="dot"></span><a href="https://github.com/pLhy-Philia/rockguessr/releases/latest/download/rockguessr.html" target="_blank" rel="noopener">离线版</a>'}
     </footer>`;
@@ -273,18 +366,19 @@
   function homeHTML() {
     const today = todayStr();
     const records = recordsEnabled();
-    const dailyDone = records ? dailyRecords[today] : null;
+    const currentBankMode = bankModeFromPrefs();
+    const dailyDone = records ? getDailyRecord(today, currentBankMode) : null;
     const save = records ? loadTowerSave() : null;
     const wrongN = records ? validWrongQuestionIds().length : 0;
     const best = records ? (Number(towerBest.bestFloor) || 0) : 0;
     const guide = onlineAuthAvailable()
       ? `<section class="home-guide" aria-label="使用方式">
-          <div><b>玩图寻</b><span>不登录也能玩；登录后保存错题本、我的记录和排行榜。</span></div>
-          <div><b>刷知识题</b><span>登录后在训练场打开「知识题」；每日、无限挑战、双人始终只出图片题。</span></div>
+          <div><b>两种题库</b><span>图片猜谜 / 地科奥赛练习，每个模式都能勾选；单选一个只抽该题库，全选混合抽题。</span></div>
+          <div><b>记录与排行</b><span>登录后保存错题本、我的记录和排行榜；每日挑战按题库组合分开排行。</span></div>
         </section>`
       : `<section class="home-guide" aria-label="使用方式">
-          <div><b>玩图寻</b><span>离线版直接玩，记录和错题本只保存在本机。</span></div>
-          <div><b>刷知识题</b><span>在训练场打开「知识题」；每日、无限挑战、双人始终只出图片题。</span></div>
+          <div><b>两种题库</b><span>图片猜谜 / 地科奥赛练习，每个模式都能勾选；全选混合抽题。</span></div>
+          <div><b>本机记录</b><span>离线版直接玩，错题本和记录只保存在本机。</span></div>
         </section>`;
     return `${homeTopbarHTML()}
     ${guide}
@@ -292,7 +386,7 @@
       <div class="menu-card wide" role="button" tabindex="0" data-mode="daily">
         <span class="card-icon">${ICONS.daily}</span>
         <div class="card-title">每日挑战</div>
-        ${dailyDone ? `<div class="card-status">今日已完成 · ${fmt(dailyDone.score)} 分</div>` : ''}
+        ${dailyDone ? `<div class="card-status">今日已完成 · ${esc(bankModeLabel(currentBankMode))} · ${fmt(dailyDone.score)} 分</div>` : ''}
       </div>
       <div class="menu-card" role="button" tabindex="0" data-mode="tower">
         <span class="card-icon">${ICONS.tower}</span>
@@ -1247,47 +1341,106 @@
   // ------------------------------------------------------------
   // daily challenge
   // ------------------------------------------------------------
-  function pickShowcaseQuestions(seed) {
-    const rand = rng(seed);
-    const specs = [
-      { cat: 'mineral', variants: ['id'] },
-      { cat: 'mineral', variants: ['formula', 'hardness', 'crystal', 'streak', 'class', 'tag', 'reverse'] },
-      { cat: 'rock', variants: ['id'] },
-      { cat: 'structure', variants: ['group', 'desc', 'tag', 'reverse'] },
-      { cat: 'fossil', variants: ['id', 'phylum', 'fossilClass', 'tag', 'reverse'] },
-      { cat: 'weather', variants: ['id', 'group', 'desc', 'tag', 'reverse'] },
-    ];
-    const used = new Set();
-    const out = [];
-    for (const spec of specs) {
-      let bases = (catalog[spec.cat] || []).filter((id) => !used.has(id));
-      // daily / duel: prefer the most familiar specimens of the category
-      const easiest = bases.filter((id) => (baseInfo.get(id) || {}).difficulty === 1);
-      if (easiest.length >= 2) bases = easiest;
-      else {
-        const common = bases.filter((id) => (baseInfo.get(id) || {}).difficulty <= 2);
-        if (common.length) bases = common;
+  const dailyOrderCache = new Map();
+
+  function dayNumber(day) {
+    const m = String(day || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return 0;
+    return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+  }
+  function dailyRecordKey(day, mode) {
+    return day + '|' + (mode || 'image');
+  }
+  function getDailyRecord(day, mode) {
+    return dailyRecords[dailyRecordKey(day, mode)] || null;
+  }
+  function normalizeDailyRecords() {
+    let changed = false;
+    for (const key of Object.keys(dailyRecords)) {
+      const rec = dailyRecords[key];
+      if (!rec || typeof rec !== 'object') { delete dailyRecords[key]; changed = true; continue; }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
+        const nextKey = dailyRecordKey(key, 'image');
+        if (!dailyRecords[nextKey]) dailyRecords[nextKey] = Object.assign({}, rec, { bankMode: 'image' });
+        delete dailyRecords[key];
+        changed = true;
+        continue;
       }
-      if (!bases.length) continue;
-      const baseId = bases[Math.floor(rand() * bases.length)];
-      used.add(baseId);
-      const variants = byBase.get(baseId) || [];
-      if (!variants.length) continue;
-      let pool = variants.filter((q) => spec.variants.includes(q.variant));
-      if (!pool.length) pool = variants;
-      out.push(pool[Math.floor(rand() * pool.length)]);
+      const parts = key.split('|');
+      if (parts.length === 2 && /^\d{4}-\d{2}-\d{2}$/.test(parts[0]) && ['image', 'olympiad', 'mixed'].includes(parts[1])) {
+        if (rec.bankMode !== parts[1]) { rec.bankMode = parts[1]; changed = true; }
+      }
     }
-    return shuffleWith(out, rand);
+    if (changed) saveJson(K.daily, dailyRecords);
+    return changed;
+  }
+  function dailyBankOrder(kind) {
+    const cacheKey = kind + '|' + (BANK.version || '');
+    if (dailyOrderCache.has(cacheKey)) return dailyOrderCache.get(cacheKey);
+    let bases = (kind === 'olympiad' ? knowledgeBankBaseIds() : imageBankBaseIds()).slice().sort();
+    const order = shuffleWith(bases, rng('daily-order-v3|' + kind + '|' + (BANK.version || '')));
+    dailyOrderCache.set(cacheKey, order);
+    return order;
+  }
+  function pickQuestionForBase(baseId, rand) {
+    const variants = byBase.get(baseId) || [];
+    if (!variants.length) return null;
+    const weights = variants.map((v) => {
+      if (v.type === 'id') return 4;
+      if (v.type === 'prop') return 2.2;
+      if (v.type === 'tag') return 1.5;
+      if (v.type === 'reverse') return 1.2;
+      return 1;
+    });
+    return variants[weightedIndex(weights, rand)] || variants[0];
+  }
+  function buildDailyQuestions(day, mode) {
+    const rand = rng(day + '|' + mode + '|daily-v3');
+    const dateIndex = dayNumber(day);
+    const counts = mode === 'mixed' ? { image: 3, olympiad: 3 } : mode === 'olympiad' ? { olympiad: 6 } : { image: 6 };
+    const out = [];
+    const used = new Set();
+    for (const kind of ['image', 'olympiad']) {
+      const count = counts[kind] || 0;
+      if (!count) continue;
+      const order = dailyBankOrder(kind);
+      if (!order.length) continue;
+      // 每天推进固定步长，题目耗尽前不会重复；同一题库搭档每天全站同题。
+      const start = ((dateIndex * Math.max(1, count)) % order.length + order.length) % order.length;
+      for (let i = 0; i < count; i++) {
+        const baseId = order[(start + i) % order.length];
+        if (used.has(baseId)) continue;
+        const q = pickQuestionForBase(baseId, rng(day + '|' + mode + '|' + baseId + '|v3'));
+        if (!q) continue;
+        used.add(baseId);
+        out.push(q);
+      }
+    }
+    for (const kind of ['image', 'olympiad']) {
+      if (out.length >= 6) break;
+      const order = dailyBankOrder(kind);
+      for (const baseId of order) {
+        if (out.length >= 6) break;
+        if (used.has(baseId)) continue;
+        const q = pickQuestionForBase(baseId, rng(day + '|' + mode + '|' + baseId + '|fill'));
+        if (!q) continue;
+        used.add(baseId);
+        out.push(q);
+      }
+    }
+    return shuffleWith(out.slice(0, 6), rand);
   }
 
   function showDailyIntro() {
     const day = todayStr();
-    const rec = recordsEnabled() ? dailyRecords[day] : null;
+    const bankMode = bankModeFromPrefs();
+    const rec = recordsEnabled() ? getDailyRecord(day, bankMode) : null;
     const html = `${pageBarHTML('每日挑战', dateLabel(day))}
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">每日挑战</h1>
+        ${bankSelectorHTML()}
         ${rec ? `
-          <p class="intro-text">今天已经完成了。</p>
+          <p class="intro-text">${esc(bankModeLabel(bankMode))} · 今天已经完成了。</p>
           <div class="metric-grid">
             <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt((rec.total || 6) * 1000)}</span></div>
             <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
@@ -1299,7 +1452,7 @@
             <button class="btn" id="btnDailyRank" type="button">每日排名</button>
           </div>
         ` : `
-          <p class="intro-text">每天 6 题，全站同题。答得越快，得分越高。</p>
+          <p class="intro-text">每天 6 题，全站同题；同一题库组合单独排行。答得越快，得分越高。</p>
           <div class="intro-actions">
             <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
             <button class="btn" id="btnDailyRank" type="button">每日排名</button>
@@ -1308,7 +1461,8 @@
       </div></div>`;
     setView(html);
     bindPageBack();
-    const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
+    bindBankSelector(showDailyIntro);
+    const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily', bankMode));
     const start = $('#btnDailyStart'); if (start) start.addEventListener('click', () => startDaily(true));
     const practice = $('#btnDailyPractice'); if (practice) practice.addEventListener('click', () => startDaily(false));
     const submitArea = $('#dailySubmitArea');
@@ -1317,11 +1471,14 @@
 
   function startDaily(official) {
     const day = todayStr();
-    const questions = pickShowcaseQuestions(day + '|daily-v1');
+    const bankMode = bankModeFromPrefs();
+    const questions = buildDailyQuestions(day, bankMode);
+    if (!questions.length) return;
     active = {
       mode: 'daily',
-      official: !!official && recordsEnabled() && !dailyRecords[day],
+      official: !!official && recordsEnabled() && !getDailyRecord(day, bankMode),
       day,
+      bankMode,
       difficulty: 'hard',
       questions,
       index: 0,
@@ -1390,11 +1547,14 @@
     const g = active;
     if (!g || g.mode !== 'daily') return;
     const day = g.day;
+    const bankMode = g.bankMode || 'image';
+    const recordKey = dailyRecordKey(day, bankMode);
     let record = null;
     if (g.official && recordsEnabled()) {
-      if (!dailyRecords[day]) {
-        dailyRecords[day] = {
+      if (!dailyRecords[recordKey]) {
+        dailyRecords[recordKey] = {
           date: day,
+          bankMode,
           score: g.totalScore,
           correct: g.correctCount,
           total: g.questions.length,
@@ -1405,7 +1565,7 @@
         saveJson(K.daily, dailyRecords);
         scheduleCloudSave();
       }
-      record = dailyRecords[day];
+      record = dailyRecords[recordKey];
     }
     const summary = {
       official: g.official,
@@ -1413,16 +1573,17 @@
       correct: g.correctCount,
       total: g.questions.length,
       durationMs: Math.round(g.totalTime),
+      bankMode,
     };
     active = null;
     setView(`${pageBarHTML('每日挑战', '成绩')}
       <div class="summary-wrap"><div class="summary-card">
         <div class="summary-head">
           <span class="badge ${summary.official ? 'green' : 'plain'}">${summary.official ? '今日挑战完成' : '练习完成 · 不计榜'}</span>
-          <span class="badge dark">困难版 · 分类树</span>
+          <span class="badge dark">困难版 · ${esc(bankModeLabel(bankMode))}</span>
         </div>
         <h1 class="summary-title">${summary.official ? '今日挑战完成' : '这一轮练完了'}</h1>
-        <p class="summary-sub">${dateLabel(day)} · 共 ${summary.total} 题</p>
+        <p class="summary-sub">${dateLabel(day)} · ${esc(bankModeLabel(bankMode))} · 共 ${summary.total} 题</p>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(summary.score)}</span><span class="label">总分 / ${fmt(summary.total * 1000)}</span></div>
           <div class="metric"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">满分命中</span></div>
@@ -1437,7 +1598,7 @@
         </div>
       </div></div>`);
     bindPageBack();
-    const rank = $('#btnDailyRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
+    const rank = $('#btnDailyRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily', bankMode));
     const practice = $('#btnDailyPractice2'); if (practice) practice.addEventListener('click', () => startDaily(false));
     const area = $('#dailySubmitArea');
     if (area && record) mountDailySubmitForm(area, record);
@@ -1446,11 +1607,16 @@
   // ------------------------------------------------------------
   // training
   // ------------------------------------------------------------
+  function trainingAllowedCategories() {
+    const cats = ['all'];
+    if (bankPrefs.image) cats.push('mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map');
+    if (bankPrefs.olympiad) cats.push('knowledge');
+    if (recordsEnabled()) cats.push('wrong');
+    return cats;
+  }
   function loadTrainingPrefs() {
     const p = loadJson(K.trainingPrefs, {});
-    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map'];
-    if (recordsEnabled()) allowed.push('wrong');
-    if (knowledgeMode) allowed.push('knowledge');
+    const allowed = trainingAllowedCategories();
     const category = allowed.includes(p.category) ? p.category : 'all';
     const count = [10, 20, 30].includes(Number(p.count)) ? Number(p.count) : 20;
     return { category, count };
@@ -1459,11 +1625,12 @@
 
   function trainingCategoryCounts() {
     const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, map: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
-    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map'];
-    if (knowledgeMode) cats.push('knowledge');
+    const cats = [];
+    if (bankPrefs.image) cats.push('mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map');
+    if (bankPrefs.olympiad) cats.push('knowledge');
     for (const cat of cats) {
       counts[cat] = cat === 'knowledge'
-        ? BANK.questions.filter((q) => q.category === 'knowledge').length
+        ? knowledgeBankBaseIds().length
         : (catalog[cat] || []).length;
       counts.all += counts[cat];
     }
@@ -1477,17 +1644,19 @@
       prefs.category = 'all';
       saveTrainingPrefs(prefs);
     }
-    const cats = [
-      { key: 'all', title: '全部', unit: '道' },
-      { key: 'mineral', title: '矿物', unit: '母题' },
-      { key: 'rock', title: '岩石', unit: '母题' },
-      { key: 'structure', title: '地质构造', unit: '母题' },
-      { key: 'fossil', title: '古生物', unit: '母题' },
-      { key: 'weather', title: '大气与天气', unit: '母题' },
-      { key: 'meteorite', title: '陨石', unit: '母题' },
-      { key: 'map', title: '地质图', unit: '道' },
-    ];
-    if (knowledgeMode) cats.push({ key: 'knowledge', title: '知识题', unit: '道' });
+    const cats = [{ key: 'all', title: '全部', unit: '题' }];
+    if (bankPrefs.image) {
+      cats.push(
+        { key: 'mineral', title: '矿物', unit: '母题' },
+        { key: 'rock', title: '岩石', unit: '母题' },
+        { key: 'structure', title: '地质构造', unit: '母题' },
+        { key: 'fossil', title: '古生物', unit: '母题' },
+        { key: 'weather', title: '大气与天气', unit: '母题' },
+        { key: 'meteorite', title: '陨石', unit: '母题' },
+        { key: 'map', title: '地质图', unit: '道' },
+      );
+    }
+    if (bankPrefs.olympiad) cats.push({ key: 'knowledge', title: '地科奥赛', unit: '道' });
     cats.push({ key: 'wrong', title: '错题本', unit: '道' });
     const html = `${pageBarHTML('训练场')}
       <div class="setup-card">
@@ -1496,6 +1665,7 @@
           <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
         </div>
+        ${bankSelectorHTML()}
         <div class="choice-grid cat-grid">
           ${cats.map((c) => {
             const locked = c.key === 'wrong' && !recordsEnabled();
@@ -1506,11 +1676,6 @@
             </button>`;
           }).join('')}
         </div>
-        <label class="knowledge-toggle training-knowledge" for="knowledgeToggle">
-          <input type="checkbox" id="knowledgeToggle" ${knowledgeMode ? 'checked' : ''}>
-          <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
-          <span class="knowledge-copy"><b>知识题（仅训练场）</b></span>
-        </label>
         <div class="choice-row" style="margin-top:16px">
           ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
         </div>
@@ -1521,6 +1686,7 @@
     setView(html);
     bindPageBack();
     bindDifficultySeg(app, showTrainingSetup);
+    bindBankSelector(showTrainingSetup);
     $$('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
       if (btn.disabled) return;
       if (btn.dataset.locked === '1') { openAuth('login', showTrainingSetup); return; }
@@ -1533,12 +1699,6 @@
       saveTrainingPrefs(prefs);
       showTrainingSetup();
     }));
-    const kt = $('#knowledgeToggle');
-    if (kt) kt.addEventListener('change', () => {
-      knowledgeMode = !!kt.checked;
-      saveJson(K.knowledgeMode, knowledgeMode);
-      showTrainingSetup();
-    });
     const startBtn = $('#btnTrainingStart');
     if (startBtn) startBtn.addEventListener('click', () => {
       const qs = buildTrainingQuestions(prefs.category, prefs.count);
@@ -1551,34 +1711,60 @@
     });
   }
 
+  function recentBaseSet() {
+    return new Set(recentBaseList);
+  }
+  function addRecentBases(ids) {
+    const fresh = Array.from(new Set(ids || []));
+    if (!fresh.length) return;
+    recentBaseList = fresh.concat(recentBaseList.filter((id) => !fresh.includes(id))).slice(0, 300);
+    saveJson(K.recentBases, recentBaseList);
+  }
+  function drawTrainingPool(pool, n, rand) {
+    if (!pool.length) return [];
+    const recent = recentBaseSet();
+    const fresh = shuffleWith(pool.filter((id) => !recent.has(id)), rand);
+    const older = shuffleWith(pool.filter((id) => recent.has(id)), rand);
+    const picked = fresh.concat(older).slice(0, n);
+    const out = [];
+    for (const id of picked) {
+      const q = pickQuestionForBase(id, rand);
+      if (q) out.push(q);
+    }
+    addRecentBases(picked);
+    return out;
+  }
   function buildTrainingQuestions(category, count) {
     const rand = rng(String(Date.now()) + '|' + Math.random());
     const n = Math.max(1, Number(count) || 20);
     if (category === 'knowledge') {
-      if (!knowledgeMode) return [];
-      return shuffleWith(BANK.questions.filter((q) => q.category === 'knowledge'), rand).slice(0, n);
+      if (!bankPrefs.olympiad) return [];
+      return drawTrainingPool(knowledgeBankBaseIds(), n, rand);
     }
     if (category === 'wrong') {
       if (!recordsEnabled()) return [];
       return shuffleWith(validWrongQuestionIds(), rand).slice(0, n).map((id) => questionsById.get(id)).filter(Boolean);
     }
-    let baseIds;
     if (category === 'all') {
-      baseIds = Object.values(catalog).flat().filter((id) => {
-        const info = baseInfo.get(id);
-        return knowledgeMode || !info || info.category !== 'knowledge';
-      });
-    } else {
-      baseIds = (catalog[category] || []);
+      const banks = [];
+      if (bankPrefs.image) banks.push('image');
+      if (bankPrefs.olympiad) banks.push('olympiad');
+      if (!banks.length) return [];
+      if (banks.length === 1) return drawTrainingPool(bankBaseIds(banks[0]), n, rand);
+      const first = Math.ceil(n / 2);
+      const imageQs = drawTrainingPool(imageBankBaseIds(), first, rand);
+      const olympiadQs = drawTrainingPool(knowledgeBankBaseIds(), n - first, rand);
+      const out = imageQs.concat(olympiadQs);
+      if (out.length < n) {
+        const missing = n - out.length;
+        const moreImage = imageQs.length ? drawTrainingPool(imageBankBaseIds(), missing, rand) : [];
+        const moreOlympiad = moreImage.length < missing ? drawTrainingPool(knowledgeBankBaseIds(), missing - moreImage.length, rand) : [];
+        out.push(...moreImage, ...moreOlympiad);
+      }
+      return shuffleWith(out, rand).slice(0, n);
     }
-    const picked = shuffleWith(baseIds, rand).slice(0, n);
-    const out = [];
-    for (const id of picked) {
-      const variants = byBase.get(id) || [];
-      if (!variants.length) continue;
-      out.push(variants[Math.floor(rand() * variants.length)]);
-    }
-    return out;
+    if (!bankPrefs.image) return [];
+    return drawTrainingPool(catalog[category] || [], n, rand);
   }
 
   function startTraining(questions, category) {
@@ -1806,47 +1992,53 @@
     updateTowerHintButton();
     saveTowerState();
   }
-  function buildTowerPlan(seed) {
+  function buildTowerPlan(seed, bankMode) {
     const rand = rng(seed);
     const used = new Set();
     const plan = [];
-    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather'];
+    const mode = bankMode || 'image';
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'map', 'meteorite'];
     for (let floor = 1; floor <= 120; floor++) {
       const cap = floor <= 5 ? 1 : floor <= 15 ? 2 : 3;
-      const structureWeight = 1.2 + Math.min(1.2, floor / 70);
-      const fossilWeight = 1.0 + Math.min(0.8, floor / 90);
-      const weatherWeight = 1.4 + Math.min(0.8, floor / 80);
-      const weights = [4.2, 2.4, structureWeight, fossilWeight, weatherWeight];
-      let chosenCat = weightedPick(cats, weights, rand);
-      let pool = (catalog[chosenCat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
-      if (!pool.length) {
-        // try the other categories under the same difficulty cap
-        for (const cat of cats) {
-          if (cat === chosenCat) continue;
-          const p = (catalog[cat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
-          if (p.length) { chosenCat = cat; pool = p; break; }
+      let chosenKind = mode;
+      if (mode === 'mixed') chosenKind = rand() < 0.5 ? 'image' : 'olympiad';
+      let baseId = null;
+      if (chosenKind === 'olympiad') {
+        let pool = knowledgeBankBaseIds().filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
+        if (!pool.length) pool = knowledgeBankBaseIds().filter((id) => !used.has(id));
+        if (pool.length) baseId = pool[Math.floor(rand() * pool.length)];
+        if (!baseId && mode === 'mixed') {
+          // 另一个题库还有题就继续，不让题库组合卡住挑战。
+          chosenKind = 'image';
         }
       }
-      if (!pool.length) {
-        // relax the difficulty cap, then pick any unused base
-        for (const cat of cats) {
-          const p = (catalog[cat] || []).filter((id) => !used.has(id));
-          if (p.length) { chosenCat = cat; pool = p; break; }
+      if (!baseId && chosenKind === 'image') {
+        const structureWeight = 1.2 + Math.min(1.2, floor / 70);
+        const fossilWeight = 1.0 + Math.min(0.8, floor / 90);
+        const weatherWeight = 1.4 + Math.min(0.8, floor / 80);
+        const weights = [4.2, 2.4, structureWeight, fossilWeight, weatherWeight, 0.8, 0.2];
+        let chosenCat = weightedPick(cats, weights, rand);
+        let pool = (catalog[chosenCat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
+        if (!pool.length) {
+          for (const cat of cats) {
+            if (cat === chosenCat) continue;
+            const p = (catalog[cat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
+            if (p.length) { chosenCat = cat; pool = p; break; }
+          }
         }
+        if (!pool.length) {
+          for (const cat of cats) {
+            const p = (catalog[cat] || []).filter((id) => !used.has(id));
+            if (p.length) { chosenCat = cat; pool = p; break; }
+          }
+        }
+        if (!pool.length) break;
+        baseId = pool[Math.floor(rand() * pool.length)];
       }
-      if (!pool.length) break;
-      const baseId = pool[Math.floor(rand() * pool.length)];
+      if (!baseId) break;
       used.add(baseId);
-      const variants = byBase.get(baseId) || [];
-      if (!variants.length) continue;
-      const vWeights = variants.map((v) => {
-        if (v.type === 'id') return 4;
-        if (v.type === 'prop') return 2.2;
-        if (v.type === 'tag') return 1.5;
-        if (v.type === 'reverse') return 1.2;
-        return 1;
-      });
-      const q = variants[weightedIndex(vWeights, rand)] || variants[0];
+      const q = pickQuestionForBase(baseId, rand);
+      if (!q) continue;
       plan.push(q.id);
     }
     return plan;
@@ -1875,6 +2067,7 @@
       totalScore: active.totalScore,
       perfectCount: active.perfectCount,
       hints: Number(active.hints) || 0,
+      bankMode: active.bankMode || 'image',
     });
     scheduleCloudSave();
   }
@@ -1885,7 +2078,8 @@
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">无限挑战</h1>
         <p class="intro-text">每层一题，答错掉血；每 5 层选一次奖励，每 10 层额外获得提示卡。</p>
-        ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}，提示卡 ${fmt(Number(save.hints) || 0)} 张。</div>` : ''}
+        ${bankSelectorHTML()}
+        ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}，提示卡 ${fmt(Number(save.hints) || 0)} 张 · 题库：${esc(bankModeLabel(save.bankMode || 'image'))}。</div>` : ''}
         <div class="intro-actions">
           ${save ? `<button class="btn primary big" id="btnTowerContinue" type="button">继续上次挑战</button>
             <button class="btn soft" id="btnTowerNew" type="button">重新开始</button>` : `<button class="btn primary big" id="btnTowerStart" type="button">开始挑战</button>`}
@@ -1895,8 +2089,9 @@
       </div></div>`;
     setView(html);
     bindPageBack();
+    bindBankSelector(showTowerIntro);
     const rules = $('#btnTowerRules'); if (rules) rules.addEventListener('click', openTowerRulesModal);
-    const rank = $('#btnTowerRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
+    const rank = $('#btnTowerRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower', bankModeFromPrefs()));
     const cont = $('#btnTowerContinue'); if (cont) cont.addEventListener('click', continueTower);
     const start = $('#btnTowerStart'); if (start) start.addEventListener('click', () => startTower());
     const fresh = $('#btnTowerNew'); if (fresh) fresh.addEventListener('click', () => {
@@ -1906,10 +2101,12 @@
 
   function startTower() {
     const seed = (Math.random() * 0xFFFFFFFF) >>> 0;
-    const plan = buildTowerPlan(seed);
+    const bankMode = bankModeFromPrefs();
+    const plan = buildTowerPlan(seed, bankMode);
     active = {
       mode: 'tower',
       difficulty: 'hard',
+      bankMode,
       plan,
       floor: 1,
       hp: 1500,
@@ -1932,6 +2129,7 @@
     if (!save) { showTowerIntro(); return; }
     active = Object.assign({ mode: 'tower', difficulty: 'hard', startedAt: 0, answered: false, _timerId: null, _zone: null }, save);
     active.hints = Number(active.hints) || 0;
+    active.bankMode = active.bankMode || 'image';
     renderTowerQuestion();
   }
 
@@ -1959,7 +2157,7 @@
     g.hintUsed = false;
     renderSoloQuestion({
       title: '无限挑战',
-      subtitle: `第 ${fmt(g.floor)} 层 · 目标 ${fmt(target)} 分 · 困难版`,
+      subtitle: `第 ${fmt(g.floor)} 层 · 目标 ${fmt(target)} 分 · 困难版 · ${bankModeLabel(g.bankMode || 'image')}`,
       difficulty: 'hard',
       question: q,
       showTimer: true,
@@ -2064,6 +2262,7 @@
     const floor = g.floor;
     const totalScore = g.totalScore;
     const perfectCount = g.perfectCount;
+    const bankMode = g.bankMode || 'image';
     if (recordsEnabled()) {
       if (floor > (Number(towerBest.bestFloor) || 0)) {
         towerBest = { bestFloor: floor, at: Date.now() };
@@ -2075,7 +2274,7 @@
       LS.removeItem(K.towerSave);
     }
     active = null;
-    showTowerSummary({ reason, floor, totalScore, perfectCount });
+    showTowerSummary({ reason, floor, totalScore, perfectCount, bankMode });
   }
 
   function showTowerSummary(info) {
@@ -2085,7 +2284,7 @@
       : info.reason === 'clear' ? '登顶了' : '挑战结束';
     setView(`${pageBarHTML('无限挑战', '结算')}
       <div class="summary-wrap"><div class="summary-card">
-        <div class="summary-head"><span class="badge ${info.reason === 'dead' ? 'red' : 'green'}">挑战结束</span><span class="badge dark">固定困难</span></div>
+        <div class="summary-head"><span class="badge ${info.reason === 'dead' ? 'red' : 'green'}">挑战结束</span><span class="badge dark">固定困难 · ${esc(bankModeLabel(info.bankMode || 'image'))}</span></div>
         <h1 class="summary-title">${esc(title)}</h1>
         <p class="summary-sub">${info.reason === 'dead' ? '生命耗尽，但已经走到这里了。' : '这一局结束了。'}</p>
         <div class="metric-grid">
@@ -2104,20 +2303,68 @@
       </div></div>`);
     bindPageBack();
     const again = $('#btnTowerAgain'); if (again) again.addEventListener('click', startTower);
-    const rank = $('#btnTowerRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
+    const rank = $('#btnTowerRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower', info.bankMode || 'image'));
     const area = $('#towerSubmitArea');
-    if (area) mountTowerSubmitForm(area, { floor: info.floor, score: info.totalScore });
+    if (area) mountTowerSubmitForm(area, { floor: info.floor, score: info.totalScore, bankMode: info.bankMode || 'image' });
   }
 
   // ------------------------------------------------------------
   // duo (same screen)
   // ------------------------------------------------------------
+  const DUO_MAX_HP = 3000;
+  const DUO_DAMAGE_FACTOR = 0.3;
+  function saveDuoPrefs() { saveJson(K.duoPrefs, duoPrefs); }
+  function duoModeTitle(g) {
+    if (g.duoMode === 'infinite') return '无限回合';
+    return g.duoHpRule === 'perRound' ? '有限回合 · 每回合独立' : '有限回合 · 生命累计';
+  }
+  function pickDuoQuestion(g) {
+    const kinds = g.bankMode === 'mixed' ? ['image', 'olympiad'] : [g.bankMode === 'olympiad' ? 'olympiad' : 'image'];
+    let available = kinds.filter((kind) => bankBaseIds(kind).some((id) => !g.usedBases.has(id)));
+    if (!available.length) {
+      if (!kinds.some((kind) => bankBaseIds(kind).length)) return null;
+      g.usedBases = new Set();
+      available = kinds.filter((kind) => bankBaseIds(kind).length);
+    }
+    const kind = available[Math.floor(Math.random() * available.length)];
+    const pool = bankBaseIds(kind).filter((id) => !g.usedBases.has(id));
+    if (!pool.length) return null;
+    const baseId = pool[Math.floor(Math.random() * pool.length)];
+    g.usedBases.add(baseId);
+    return pickQuestionForBase(baseId, Math.random);
+  }
+
   function showDuoIntro() {
+    const finite = duoPrefs.mode === 'finite';
     const html = `${pageBarHTML('双人同屏')}
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">双人同屏</h1>
-        <p class="intro-text">两边同时作答，分数差变成伤害，生命先归零者输。</p>
-        <div class="difficulty-panel" style="margin:8px 0 16px">
+        <p class="intro-text">两边同时作答，分数差变成伤害；初始生命 3,000，伤害 = 分差 × 0.3。</p>
+        ${bankSelectorHTML()}
+        <div class="duo-mode-grid">
+          <button class="choice ${!finite ? 'active' : ''}" type="button" data-duo-mode="infinite">
+            <span class="choice-title">无限回合</span>
+            <span class="choice-sub">一直打到一方生命归零；每 5 回合双方各选一次强化（回复生命 / 护盾 / 生命上限），没有提示卡。</span>
+          </button>
+          <button class="choice ${finite ? 'active' : ''}" type="button" data-duo-mode="finite">
+            <span class="choice-title">有限回合</span>
+            <span class="choice-sub">打满指定回合；默认 6 回合，可自选回合数和血量规则。</span>
+          </button>
+        </div>
+        ${finite ? `<div class="duo-finite">
+          <label class="duo-round-row" for="duoRoundsInput"><span>回合数</span><input id="duoRoundsInput" type="number" min="1" max="100" step="1" value="${duoPrefs.rounds}"><span>（默认 6 回合）</span></label>
+          <div class="duo-rule-grid">
+            <button class="choice ${duoPrefs.hpRule === 'perRound' ? 'active' : ''}" type="button" data-duo-hp-rule="perRound">
+              <span class="choice-title">每回合独立</span>
+              <span class="choice-sub">每回合从满血开始，结算后把剩余生命相加，总数高者胜。</span>
+            </button>
+            <button class="choice ${duoPrefs.hpRule === 'cumulative' ? 'active' : ''}" type="button" data-duo-hp-rule="cumulative">
+              <span class="choice-title">生命累计</span>
+              <span class="choice-sub">从头到尾共用一条生命；先归零者负，打满后生命少者负。</span>
+            </button>
+          </div>
+        </div>` : `<p class="duo-rule-note">每 5 回合：双方各自从「回复生命 / 获得护盾 / 生命上限 +200」里选一项，没有提示卡。</p>`}
+        <div class="difficulty-panel" style="margin:14px 0 16px">
           <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
         </div>
@@ -2127,20 +2374,56 @@
       </div></div>`;
     setView(html);
     bindPageBack();
+    bindBankSelector(showDuoIntro);
     bindDifficultySeg(app, showDuoIntro);
+    $$('[data-duo-mode]', app).forEach((btn) => btn.addEventListener('click', () => {
+      const mode = btn.getAttribute('data-duo-mode') === 'finite' ? 'finite' : 'infinite';
+      if (duoPrefs.mode === mode) return;
+      duoPrefs.mode = mode;
+      saveDuoPrefs();
+      showDuoIntro();
+    }));
+    $$('[data-duo-hp-rule]', app).forEach((btn) => btn.addEventListener('click', () => {
+      duoPrefs.hpRule = btn.getAttribute('data-duo-hp-rule') === 'perRound' ? 'perRound' : 'cumulative';
+      saveDuoPrefs();
+      showDuoIntro();
+    }));
+    const roundsInput = $('#duoRoundsInput');
+    if (roundsInput) roundsInput.addEventListener('change', () => {
+      const n = Math.max(1, Math.min(100, Math.round(Number(roundsInput.value) || 6)));
+      duoPrefs.rounds = n;
+      roundsInput.value = n;
+      saveDuoPrefs();
+    });
     const start = $('#btnDuoStart'); if (start) start.addEventListener('click', startDuo);
   }
 
   function startDuo() {
-    const questions = pickShowcaseQuestions('duo|' + Date.now() + '|' + Math.random());
-    if (!questions.length) { showDuoIntro(); return; }
+    const roundsInput = $('#duoRoundsInput');
+    if (roundsInput) {
+      duoPrefs.rounds = Math.max(1, Math.min(100, Math.round(Number(roundsInput.value) || 6)));
+      saveDuoPrefs();
+    }
+    const bankMode = bankModeFromPrefs();
+    const kinds = bankMode === 'mixed' ? ['image', 'olympiad'] : [bankMode];
+    if (!kinds.some((kind) => bankBaseIds(kind).length)) { showDuoIntro(); return; }
+    const mode = duoPrefs.mode === 'finite' ? 'finite' : 'infinite';
+    const rounds = mode === 'finite' ? Math.max(1, Math.min(100, Number(duoPrefs.rounds) || 6)) : 0;
     active = {
       mode: 'duo',
       difficulty,
-      questions,
+      bankMode,
+      duoMode: mode,
+      duoRounds: rounds,
+      duoHpRule: duoPrefs.hpRule === 'perRound' ? 'perRound' : 'cumulative',
       index: 0,
-      total: questions.length,
-      hp: [1500, 1500],
+      total: rounds,
+      currentQuestion: null,
+      usedBases: new Set(),
+      hp: [DUO_MAX_HP, DUO_MAX_HP],
+      maxHp: [DUO_MAX_HP, DUO_MAX_HP],
+      shield: [0, 0],
+      roundTotals: [0, 0],
       scores: [0, 0],
       rounds: [],
       startedAt: 0,
@@ -2162,28 +2445,31 @@
   function renderDuoQuestion() {
     const g = active;
     if (!g || g.mode !== 'duo') return;
-    if (g.index >= g.total) { finishDuo(); return; }
-    const q = g.questions[g.index];
+    if (g.duoMode === 'finite' && g.index >= g.duoRounds) { finishDuo(); return; }
+    if (!g.currentQuestion) g.currentQuestion = pickDuoQuestion(g);
+    const q = g.currentQuestion;
+    if (!q) { finishDuo(); return; }
     const media = questionMedia(q);
     const hasMedia = !!media;
     const stageCard = hasMedia
       ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>`
       : '';
     const hpPanel = (i) => {
-      const ratio = g.hp[i] / 1500;
-      return `<div class="duo-hp-line"><div class="duo-hp-track"><div class="duo-hp-fill ${duoHpClass(ratio)}" id="duoHpFill${i}" style="width:${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%"></div></div><span class="duo-hp-text" id="duoHpText${i}">${fmt(g.hp[i])}</span></div>`;
+      const ratio = g.maxHp[i] ? g.hp[i] / g.maxHp[i] : 0;
+      return `<div class="duo-hp-line"><div class="duo-hp-track"><div class="duo-hp-fill ${duoHpClass(ratio)}" id="duoHpFill${i}" style="width:${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%"></div></div><span class="duo-hp-text" id="duoHpText${i}">${fmt(g.hp[i])} / ${fmt(g.maxHp[i])}</span>${g.shield[i] > 0 ? `<span class="duo-shield">盾 ${fmt(g.shield[i])}</span>` : ''}</div>`;
     };
     const playerPanel = (i) => `<section class="duo-player ${i === 0 ? 'p1' : 'p2'}" id="duoPlayer${i}">
       <div class="duo-head"><span class="duo-name">玩家 ${i + 1}</span><span class="duo-status" id="duoStatus${i}">作答中…</span></div>
       <div class="duo-keyhint">${i === 0 ? 'W A S D 选择 · 空格确认' : '↑ ↓ ← → 选择 · Enter 确认'}</div>
       ${hpPanel(i)}
-      <div class="duo-score">总分 <b>${fmt(g.scores[i])}</b></div>
+      <div class="duo-score">总分 <b>${fmt(g.scores[i])}</b>${g.duoMode === 'finite' && g.duoHpRule === 'perRound' ? ` · 累计剩余 <b>${fmt(g.roundTotals[i])}</b>` : ''}</div>
       <div class="duo-answer" id="duoAnswer${i}"><div class="zone-loading">准备中…</div></div>
     </section>`;
+    const roundLabel = g.duoMode === 'finite' ? `第 ${Math.min(g.index + 1, g.duoRounds)} / ${g.duoRounds} 回合` : `第 ${g.index + 1} 回合`;
     const html = `<div class="game">
       <div class="game-bar">
         <button class="back-btn" id="gameBack" type="button">← 返回</button>
-        <div class="game-title">双人同屏<small>第 ${g.index + 1} / ${g.total} 题 · ${esc(diffLabel(g.difficulty))}</small></div>
+        <div class="game-title">双人同屏<small>${esc(roundLabel)} · ${esc(duoModeTitle(g))} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</small></div>
         <div class="game-right"><span class="timer" id="duoTimer">${Math.ceil(g.timeLimit / 1000)}s</span></div>
       </div>
       <div class="duo-board">
@@ -2267,7 +2553,8 @@
     if (g._completing) return;
     g._completing = true;
     stopTimer(g);
-    const q = g.questions[g.index];
+    const q = g.currentQuestion;
+    if (!q) { g._completing = false; return; }
     const results = [0, 1].map((i) => evaluateQuestion(
       q,
       g.submitted[i] ? g.submitted[i].selection : null,
@@ -2276,31 +2563,55 @@
       true,
     ));
     const roundNumber = g.index + 1;
-    const damageMult = 1 + Math.max(0, roundNumber - 3) * 0.5;
     const scoreDiff = Math.abs(results[0].score - results[1].score);
-    let damage = 0;
     let loser = null;
-    if (results[0].score < results[1].score) { loser = 0; damage = Math.round(scoreDiff * damageMult); }
-    else if (results[1].score < results[0].score) { loser = 1; damage = Math.round(scoreDiff * damageMult); }
-    if (loser !== null) g.hp[loser] = Math.max(0, g.hp[loser] - damage);
+    if (results[0].score < results[1].score) loser = 0;
+    else if (results[1].score < results[0].score) loser = 1;
+    const damage = loser === null ? 0 : Math.round(scoreDiff * DUO_DAMAGE_FACTOR);
+    let absorbed = 0;
+    let hpLoss = 0;
+    if (loser !== null) {
+      absorbed = Math.min(g.shield[loser], damage);
+      g.shield[loser] -= absorbed;
+      hpLoss = damage - absorbed;
+      g.hp[loser] = Math.max(0, g.hp[loser] - hpLoss);
+    }
+    if (g.duoMode === 'finite' && g.duoHpRule === 'perRound') {
+      g.roundTotals[0] += g.hp[0];
+      g.roundTotals[1] += g.hp[1];
+    }
     g.scores[0] += results[0].score;
     g.scores[1] += results[1].score;
     g.rounds.push({
       round: roundNumber,
       scores: [results[0].score, results[1].score],
       damage,
+      absorbed,
+      hpLoss,
       loser,
       hp: g.hp.slice(),
+      roundTotals: g.roundTotals.slice(),
     });
-    const over = g.hp[0] <= 0 || g.hp[1] <= 0 || g.index + 1 >= g.total;
+    const finalFinite = g.duoMode === 'finite' && roundNumber >= g.duoRounds;
+    const dead = g.hp[0] <= 0 || g.hp[1] <= 0;
+    const over = g.duoMode === 'infinite'
+      ? dead
+      : (g.duoHpRule === 'perRound' ? finalFinite : (finalFinite || dead));
     const badge = (res) => res.perfect ? '完全正确' : res.base > 0 ? '部分正确' : '未答对';
     const line = (i) => `<div class="result-line"><b>玩家 ${i + 1}：</b>${esc(selectionText(q, g.submitted[i] ? g.submitted[i].selection : null))} · ${badge(results[i])} · +${fmt(results[i].score)}</div>`;
     const damageLine = loser === null
       ? '本轮双方得分相同，没有造成伤害。'
-      : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（伤害倍率 ×${damageMult.toFixed(1)}）。`;
+      : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（分差 × ${DUO_DAMAGE_FACTOR}）${absorbed > 0 ? `，护盾吸收 ${fmt(absorbed)}，实际掉血 ${fmt(hpLoss)}` : ''}。`;
+    const lifeLine = g.duoMode === 'finite' && g.duoHpRule === 'perRound'
+      ? `<div class="result-line"><b>本回合剩余：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])} · <b>累计剩余：</b>${fmt(g.roundTotals[0])} : ${fmt(g.roundTotals[1])}</div>`
+      : `<div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])}${g.shield[0] ? `（盾 ${fmt(g.shield[0])}）` : ''} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])}${g.shield[1] ? `（盾 ${fmt(g.shield[1])}）` : ''}</div>`;
+    let nextLabel = '下一回合';
+    let nextAction = advanceDuoRound;
+    if (over) { nextLabel = '查看战报'; nextAction = finishDuo; }
+    else if (g.duoMode === 'infinite' && roundNumber % 5 === 0) { nextLabel = '领取奖励'; nextAction = showDuoReward; }
     const en = answerEn(q);
     const html = `<div class="modal-card">
-      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(diffLabel(g.difficulty))}</span></div>
+      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(duoModeTitle(g))} · ${esc(diffShort(g.difficulty))}</span></div>
       <h2 class="result-answer">${esc(answerText(q))}</h2>
       ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
       ${line(0)}
@@ -2310,55 +2621,138 @@
         <div class="score-cell accent"><span>玩家 2 得分</span><b>${fmt(results[1].score)}</b></div>
         <div class="score-cell ${damage > 0 ? 'bad' : ''}"><span>本回合伤害</span><b>${fmt(damage)}</b></div>
       </div>
-      <div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} · 玩家 2 ${fmt(g.hp[1])} <span class="result-note">· ${damageLine}</span></div>
+      ${lifeLine}
+      <div class="result-line"><span class="result-note">${damageLine}</span></div>
       <div class="explain">${esc(q.explanation || '')}</div>
       ${q.source ? `<div class="result-note" style="margin-top:8px">题目来源：${esc(q.source)}</div>` : ''}
       ${itemCreditHTML(q)}
-      <div class="modal-actions"><button class="btn primary" type="button" id="duoNextBtn">${over ? '查看战报' : '下一题'}</button></div>
+      <div class="modal-actions"><button class="btn primary" type="button" id="duoNextBtn">${nextLabel}</button></div>
     </div>`;
     openModal(html, { dismissible: false });
     $('#duoNextBtn', modal).addEventListener('click', () => {
       closeModal();
-      if (over) finishDuo();
-      else { g.index += 1; g._completing = false; renderDuoQuestion(); }
+      nextAction();
+    });
+  }
+
+  function advanceDuoRound() {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    if (g.duoMode === 'finite' && g.index + 1 >= g.duoRounds) { finishDuo(); return; }
+    g.index += 1;
+    g.currentQuestion = null;
+    g._completing = false;
+    g._answered = false;
+    if (g.duoMode === 'finite' && g.duoHpRule === 'perRound') {
+      g.hp = [g.maxHp[0], g.maxHp[1]];
+      g.shield = [0, 0];
+    }
+    renderDuoQuestion();
+  }
+
+  function showDuoReward() {
+    const g = active;
+    if (!g || g.mode !== 'duo') return;
+    if (g.duoMode !== 'infinite') { advanceDuoRound(); return; }
+    const options = (i) => {
+      const heal = Math.min(g.maxHp[i] - g.hp[i], Math.round(g.maxHp[i] * 0.2));
+      const shieldAdd = Math.min(900 - g.shield[i], 300);
+      return [
+        { key: 'heal', title: `回复 ${fmt(Math.max(0, Math.round(g.maxHp[i] * 0.2)))} 生命`, sub: heal > 0 ? `当前 ${fmt(g.hp[i])} / ${fmt(g.maxHp[i])}` : '生命已满', disabled: heal <= 0 },
+        { key: 'shield', title: '获得 300 护盾', sub: shieldAdd > 0 ? `当前护盾 ${fmt(g.shield[i])}，上限 900` : '护盾已满', disabled: shieldAdd <= 0 },
+        { key: 'fortify', title: '生命上限 +200', sub: `并回复 200 生命（当前 ${fmt(g.hp[i])} / ${fmt(g.maxHp[i])}）`, disabled: false },
+      ];
+    };
+    const picks = [null, null];
+    const html = `<div class="modal-card wide">
+      <div class="result-head"><span class="badge green">第 ${fmt(g.index + 1)} 回合通过</span><span class="result-note">每 5 回合奖励</span></div>
+      <h2 class="result-answer">双方各选一个强化</h2>
+      <p class="result-note">没有提示卡；奖励只在本局生效。</p>
+      <div class="duo-reward-grid">
+        ${[0, 1].map((i) => `<section class="duo-reward-card">
+          <h3>玩家 ${i + 1}</h3>
+          <div class="choice-grid">
+            ${options(i).map((o) => `<button class="choice" type="button" data-duo-reward="${i}" data-reward-key="${o.key}" ${o.disabled ? 'disabled' : ''}><span class="choice-title">${o.title}</span><span class="choice-sub">${o.sub}</span></button>`).join('')}
+          </div>
+        </section>`).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn primary" id="duoRewardContinue" type="button" disabled>继续下一回合</button></div>
+    </div>`;
+    openModal(html, { dismissible: false });
+    const continueBtn = $('#duoRewardContinue', modal);
+    const refresh = () => {
+      $$('[data-duo-reward]', modal).forEach((btn) => {
+        const i = Number(btn.getAttribute('data-duo-reward'));
+        btn.classList.toggle('active', picks[i] === btn.getAttribute('data-reward-key'));
+      });
+      if (continueBtn) continueBtn.disabled = !(picks[0] && picks[1]);
+    };
+    $$('[data-duo-reward]', modal).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const i = Number(btn.getAttribute('data-duo-reward'));
+        picks[i] = btn.getAttribute('data-reward-key');
+        refresh();
+      });
+    });
+    if (continueBtn) continueBtn.addEventListener('click', () => {
+      if (!picks[0] || !picks[1]) return;
+      for (let i = 0; i < 2; i++) {
+        if (picks[i] === 'heal') g.hp[i] = Math.min(g.maxHp[i], g.hp[i] + Math.round(g.maxHp[i] * 0.2));
+        else if (picks[i] === 'shield') g.shield[i] = Math.min(900, g.shield[i] + 300);
+        else if (picks[i] === 'fortify') { g.maxHp[i] += 200; g.hp[i] = Math.min(g.maxHp[i], g.hp[i] + 200); }
+      }
+      closeModal();
+      advanceDuoRound();
     });
   }
 
   function finishDuo() {
     const g = active;
     if (!g || g.mode !== 'duo') return;
+    const independent = g.duoMode === 'finite' && g.duoHpRule === 'perRound';
+    const left = independent ? g.roundTotals.slice() : g.hp.slice();
+    const dead = [g.hp[0] <= 0, g.hp[1] <= 0];
     let winner;
-    if (g.hp[0] <= 0 && g.hp[1] <= 0) winner = '平局';
-    else if (g.hp[0] <= 0) winner = '玩家 2 获胜';
-    else if (g.hp[1] <= 0) winner = '玩家 1 获胜';
-    else if (g.hp[0] > g.hp[1]) winner = '玩家 1 获胜';
-    else if (g.hp[1] > g.hp[0]) winner = '玩家 2 获胜';
+    if (independent) {
+      if (left[0] > left[1]) winner = '玩家 1 获胜';
+      else if (left[1] > left[0]) winner = '玩家 2 获胜';
+      else if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
+      else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
+      else winner = '平局';
+    } else if (dead[0] && dead[1]) winner = '平局';
+    else if (dead[0]) winner = '玩家 2 获胜';
+    else if (dead[1]) winner = '玩家 1 获胜';
+    else if (left[0] > left[1]) winner = '玩家 1 获胜';
+    else if (left[1] > left[0]) winner = '玩家 2 获胜';
     else if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
     else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
     else winner = '平局';
-    const summary = {
-      winner,
-      hp: g.hp.slice(),
-      scores: g.scores.slice(),
-      rounds: g.rounds.length,
-      total: g.total,
-      difficulty: g.difficulty,
-    };
+    const modeTitle = duoModeTitle(g);
+    const sub = g.duoMode === 'infinite'
+      ? `共 ${g.rounds.length} 回合 · 一直战到一方生命归零`
+      : independent
+        ? `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 每回合独立结算`
+        : `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 生命累计`;
+    const lifeLabel = independent ? '累计剩余生命' : '剩余生命';
+    const detail = independent
+      ? `玩家 1 累计剩余生命 <b>${fmt(left[0])}</b>，玩家 2 累计剩余生命 <b>${fmt(left[1])}</b>。`
+      : `玩家 1 剩余生命 <b>${fmt(g.hp[0])}</b> / ${fmt(g.maxHp[0])}，玩家 2 剩余生命 <b>${fmt(g.hp[1])}</b> / ${fmt(g.maxHp[1])}。`;
     active = null;
     setView(`${pageBarHTML('双人同屏', '战报')}
       <div class="summary-wrap"><div class="summary-card">
-        <div class="summary-head"><span class="badge ${summary.winner === '平局' ? 'plain' : 'green'}">对战结束</span><span class="badge dark">${esc(diffLabel(summary.difficulty))}</span></div>
-        <h1 class="summary-title">${esc(summary.winner)}</h1>
-        <p class="summary-sub">双方共完成 ${summary.rounds} / ${summary.total} 回合</p>
+        <div class="summary-head"><span class="badge ${winner === '平局' ? 'plain' : 'green'}">对战结束</span><span class="badge dark">${esc(modeTitle)} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</span></div>
+        <h1 class="summary-title">${esc(winner)}</h1>
+        <p class="summary-sub">${sub}</p>
         <div class="metric-grid">
-          <div class="metric accent"><span class="value">${fmt(summary.scores[0])}</span><span class="label">玩家 1 总分</span></div>
-          <div class="metric accent"><span class="value">${fmt(summary.scores[1])}</span><span class="label">玩家 2 总分</span></div>
-          <div class="metric"><span class="value">${fmt(summary.hp[0])} : ${fmt(summary.hp[1])}</span><span class="label">剩余生命</span></div>
+          <div class="metric accent"><span class="value">${fmt(g.scores[0])}</span><span class="label">玩家 1 总分</span></div>
+          <div class="metric accent"><span class="value">${fmt(g.scores[1])}</span><span class="label">玩家 2 总分</span></div>
+          <div class="metric"><span class="value">${fmt(left[0])} : ${fmt(left[1])}</span><span class="label">${lifeLabel}</span></div>
         </div>
-        <div class="rule-card">玩家 1 剩余生命 <b>${fmt(summary.hp[0])}</b>，玩家 2 剩余生命 <b>${fmt(summary.hp[1])}</b>。</div>
+        <div class="rule-card">${detail}</div>
         <div class="summary-actions">
           <button class="btn primary" id="btnDuoAgain" type="button">再来一局</button>
-          <button class="btn" id="btnDuoChange" type="button">切换难度</button>
+          <button class="btn" id="btnDuoChange" type="button">修改设置</button>
         </div>
       </div></div>`);
     bindPageBack();
@@ -2662,6 +3056,7 @@
       }).slice(0, 300);
     }
     if (data.dailyRecords && typeof data.dailyRecords === 'object') dailyRecords = data.dailyRecords;
+    normalizeDailyRecords();
     if (data.towerBest && typeof data.towerBest === 'object') {
       towerBest = { bestFloor: Number(data.towerBest.bestFloor) || 0, at: data.towerBest.at || 0 };
     }
@@ -2753,6 +3148,7 @@
           p_correct: Math.round(record.correct),
           p_total: Math.round(record.total),
           p_duration_ms: Math.round(record.durationMs || 0),
+          p_bank_mode: record.bankMode || 'image',
         });
         record.submitted = true;
         saveJson(K.daily, dailyRecords);
@@ -2796,6 +3192,7 @@
           p_difficulty: 'hard',
           p_floor: Math.round(info.floor),
           p_score: Math.round(info.score || 0),
+          p_bank_mode: info.bankMode || 'image',
         });
         status.className = 'status-line ok';
         if (res && res.floor > info.floor) {
@@ -2814,8 +3211,9 @@
     });
   }
 
-  function showLeaderboard(kind) {
+  function showLeaderboard(kind, bankMode) {
     const isDaily = kind === 'daily';
+    const boardMode = ['image', 'olympiad', 'mixed'].includes(bankMode) ? bankMode : bankModeFromPrefs();
     if (!onlineAuthAvailable()) {
       setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限挑战', '排行榜')}
         <div class="intro-wrap"><div class="intro-card">
@@ -2826,22 +3224,30 @@
       return;
     }
     if (!authUser) {
-      openAuth('login', () => showLeaderboard(kind));
+      openAuth('login', () => showLeaderboard(kind, boardMode));
       return;
     }
     const day = todayStr();
     const title = isDaily ? '每日挑战排行榜' : '无限挑战排行榜';
-    const sub = isDaily ? `${dateLabel(day)} · 困难版 · 前 50 名` : '固定困难 · 前 50 名';
+    const sub = isDaily
+      ? `${dateLabel(day)} · 困难版 · ${bankModeLabel(boardMode)} · 前 50 名`
+      : `固定困难 · ${bankModeLabel(boardMode)} · 前 50 名`;
     setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限挑战', '排行榜')}
       <div class="leaderboard-wrap"><div class="leaderboard-card">
         <div class="leader-head">
           <div><h1 class="leader-title">${title}</h1><p class="leader-sub">${esc(sub)}</p></div>
           <div class="leader-actions"><button class="btn small" id="boardRefresh" type="button">刷新</button></div>
         </div>
+        <div class="choice-row" style="margin:0 0 12px">
+          ${['image', 'olympiad', 'mixed'].map((m) => `<button class="btn small ${m === boardMode ? 'primary' : 'soft'}" type="button" data-board-mode="${m}">${bankModeShortLabel(m)}</button>`).join('')}
+        </div>
         <div id="boardBody"><div class="loading">正在读取排行榜…</div></div>
-        <div class="board-note">榜单只统计登录账号；每日挑战同一账号只保留当天第一次成绩。</div>
+        <div class="board-note">榜单只统计登录账号；每日挑战同一账号每个题库组合只保留当天第一次成绩。</div>
       </div></div>`);
     bindPageBack();
+    $$('[data-board-mode]', app).forEach((btn) => btn.addEventListener('click', () => {
+      showLeaderboard(kind, btn.getAttribute('data-board-mode'));
+    }));
     const token = navToken;
     async function load() {
       const body = $('#boardBody');
@@ -2853,8 +3259,8 @@
       }
       try {
         const rows = isDaily
-          ? await rpc('rg_daily_leaderboard', { p_day: day, p_difficulty: 'hard', p_limit: 50 })
-          : await rpc('rg_tower_leaderboard', { p_difficulty: 'hard', p_limit: 50 });
+          ? await rpc('rg_daily_leaderboard', { p_day: day, p_difficulty: 'hard', p_limit: 50, p_bank_mode: boardMode })
+          : await rpc('rg_tower_leaderboard', { p_difficulty: 'hard', p_limit: 50, p_bank_mode: boardMode });
         if (token !== navToken) return;
         const list = Array.isArray(rows) ? rows : [];
         if (!list.length) {
@@ -2970,7 +3376,7 @@
     }).join('');
     openModal(`<div class="modal-card wide">
       <div class="modal-top"><h2 style="margin:0;font-size:27px;font-weight:900">图片来源与许可</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
-      <p class="credit-note">本题库的知识题与解析由 RockGuessr 编写/整理；图像题主要收录明确标注为 CC0、CC BY、CC BY-SA 或公有领域的图片（来源包括 Wikimedia Commons 和部分 iNaturalist 观察照片），以及经用户授权使用的 2026 年 7 月南京相册照片。每张图的作者、许可和来源都可在下方逐项查看。矿物、岩石的部分结构化资料来自 Wikidata（CC0），古生物分类资料参考公开分类学资料。图片经过缩放压缩，原图请查看来源链接。</p>
+      <p class="credit-note">本题库的知识题与解析由 RockGuessr 编写/整理；地科奥赛题取自本机《普通地质学》知识点资料、舒良树《普通地质学》（第三版）可读部分、地科章节课件以及 2023–2025 CESO 真题解析，每题的 source 字段都标注来源。图像题主要收录明确标注为 CC0、CC BY、CC BY-SA 或公有领域的图片（来源包括 Wikimedia Commons 和部分 iNaturalist 观察照片），以及经用户授权使用的 2026 年 7 月南京相册照片。每张图的作者、许可和来源都可在下方逐项查看。矿物、岩石的部分结构化资料来自 Wikidata（CC0），古生物分类资料参考公开分类学资料。图片经过缩放压缩，原图请查看来源链接。</p>
       <div class="credits-list">${sections}</div>
       <div class="modal-actions">
         ${CONFIG.REPO_URL ? `<a class="btn small" href="${esc(CONFIG.REPO_URL)}" target="_blank" rel="noopener">GitHub 仓库</a>` : ''}
@@ -2988,7 +3394,7 @@
       const keys = Object.keys(dailyRecords);
       if (keys.length > 180) {
         const cutoff = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
-        for (const k of keys) if (k < cutoff) { delete dailyRecords[k]; changed = true; }
+        for (const k of keys) if (String(k).slice(0, 10) < cutoff) { delete dailyRecords[k]; changed = true; }
         if (changed) saveJson(K.daily, dailyRecords);
       }
     } catch (e) { /* noop */ }
@@ -2996,6 +3402,7 @@
   }
 
   async function init() {
+    normalizeDailyRecords();
     trimOldDailyRecords();
     if (onlineAuthAvailable() && authUser) {
       app.innerHTML = '<div class="boot">正在同步记录…</div>';
