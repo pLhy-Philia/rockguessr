@@ -365,12 +365,13 @@
     const m = Math.floor(s / 60);
     return m + ' 分 ' + Math.round(s - m * 60) + ' 秒';
   }
-  function timeFactor(ms, diff) {
+  function timeFactor(ms, diff, minFactor) {
     const full = diff === 'simple' ? 5000 : 25000;
     const half = diff === 'simple' ? 30000 : 60000;
+    const floor = Number.isFinite(minFactor) ? minFactor : 0.5;
     if (ms <= full) return 1;
-    if (ms >= half) return 0.5;
-    return 1 - 0.5 * (ms - full) / (half - full);
+    if (ms >= half) return floor;
+    return 1 - (1 - floor) * (ms - full) / (half - full);
   }
   function timeClass(ms, diff) {
     const full = diff === 'simple' ? 5000 : 25000;
@@ -450,7 +451,7 @@
     return path;
   }
 
-  function evaluateQuestion(q, selection, elapsedMs, diff, applyTime) {
+  function evaluateQuestion(q, selection, elapsedMs, diff, applyTime, minTimeFactor) {
     let base = 0;
     let perfect = false;
     let levels = 0;
@@ -507,7 +508,7 @@
       }
     }
 
-    const factor = applyTime ? timeFactor(elapsed, diff) : 1;
+    const factor = applyTime ? timeFactor(elapsed, diff, minTimeFactor) : 1;
     const score = Math.round(base * factor);
     return { base, factor, score, perfect, levels, depth, elapsed };
   }
@@ -1212,7 +1213,7 @@
       <ul class="rules-list">
         <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血。护盾会先吸收伤害。</li>
         <li>第 1–50 层目标分从 250 逐步升到 650，51 层以后固定 650。</li>
-        <li>困难版计时：25 秒内时间系数 1.0，60 秒后 0.5。得分 = 基础分 × 时间系数。</li>
+        <li>无限挑战计时：25 秒内时间系数 1.0，60 秒后降为 0.65。得分 = 基础分 × 时间系数；完全答对至少 650 分，不会低于最高目标分。</li>
         <li>识别题要逐级选分类树；答到同一分支也能拿部分分。多选标签答错选项会扣分。</li>
         <li>每通过 5 层，从「回复生命 / 获得护盾 / 提升生命上限」里选一项奖励。</li>
         <li>完全答对会让之后的伤害系数降低 0.05（最低 0.5）。</li>
@@ -1656,6 +1657,10 @@
   // ------------------------------------------------------------
   // tower
   // ------------------------------------------------------------
+  // 无限挑战的最高目标分是 650；时间系数下限设为 0.65，
+  // 保证完全答对的保底得分正好不低于最高目标分，慢答只影响总分，不再扣血。
+  const TOWER_MIN_TIME_FACTOR = 0.65;
+
   function towerTarget(floor) {
     if (floor <= 50) return Math.round(250 + 400 * (floor - 1) / 49);
     return 650;
@@ -1825,11 +1830,12 @@
     if (!g || g.mode !== 'tower') return;
     const q = questionsById.get(g.plan[g.floor - 1]);
     const elapsed = Date.now() - g.startedAt;
-    const res = evaluateQuestion(q, selection, elapsed, 'hard', true);
+    const res = evaluateQuestion(q, selection, elapsed, 'hard', true, TOWER_MIN_TIME_FACTOR);
     recordAnswerStats(q, res);
     const target = towerTarget(g.floor);
     const coeff = towerCoeff(g.floor, g.mitigation);
-    const rawDamage = Math.max(0, target - res.score);
+    // 完全答对绝不掉血；即使以后调高目标分，这个约定也不会被破坏。
+    const rawDamage = res.perfect ? 0 : Math.max(0, target - res.score);
     const damage = Math.round(rawDamage * coeff);
     const absorbed = Math.min(g.shield, damage);
     g.shield -= absorbed;
