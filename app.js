@@ -61,10 +61,10 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
-  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', knowledge: '知识题', all: '全部', wrong: '错题本' };
+  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '地质图', knowledge: '知识题', all: '全部', wrong: '错题本' };
   const VARIANT_LABEL = {
     id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
-    cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征',
+    cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征', map: '读图',
     tag: '多选标签', reverse: '看图挑图', phylum: '门', fossilClass: '纲', know: '知识题',
   };
 
@@ -96,7 +96,7 @@
     byBase.get(q.baseId).push(q);
   }
   const baseInfo = new Map();
-  const catalog = { mineral: [], rock: [], structure: [], fossil: [], weather: [], meteorite: [], knowledge: [] };
+  const catalog = { mineral: [], rock: [], structure: [], fossil: [], weather: [], meteorite: [], map: [], knowledge: [] };
   for (const [baseId, list] of byBase) {
     const item = itemsById.get(baseId);
     const first = list[0];
@@ -236,7 +236,7 @@
     return `<footer class="home-foot">
       <span>${fmt(c.specimens)} 个图像母题 · ${fmt(c.questions)} 道题</span><span class="dot"></span>
       <a href="#" id="footCredits">图片来源</a>
-      ${IS_OFFLINE_BUILD ? '' : `<span class="dot"></span><a href="rockguessr.html?v=${encodeURIComponent(BANK.version)}">离线版</a>`}
+      ${IS_OFFLINE_BUILD ? '' : '<span class="dot"></span><a href="https://github.com/pLhy-Philia/rockguessr/releases/latest/download/rockguessr.html" target="_blank" rel="noopener">离线版</a>'}
     </footer>`;
   }
 
@@ -277,7 +277,17 @@
     const save = records ? loadTowerSave() : null;
     const wrongN = records ? validWrongQuestionIds().length : 0;
     const best = records ? (Number(towerBest.bestFloor) || 0) : 0;
+    const guide = onlineAuthAvailable()
+      ? `<section class="home-guide" aria-label="使用方式">
+          <div><b>玩图寻</b><span>不登录也能玩；登录后保存错题本、我的记录和排行榜。</span></div>
+          <div><b>刷知识题</b><span>登录后在训练场打开「知识题」；每日、无限挑战、双人始终只出图片题。</span></div>
+        </section>`
+      : `<section class="home-guide" aria-label="使用方式">
+          <div><b>玩图寻</b><span>离线版直接玩，记录和错题本只保存在本机。</span></div>
+          <div><b>刷知识题</b><span>在训练场打开「知识题」；每日、无限挑战、双人始终只出图片题。</span></div>
+        </section>`;
     return `${homeTopbarHTML()}
+    ${guide}
     <main class="menu-grid">
       <div class="menu-card wide" role="button" tabindex="0" data-mode="daily">
         <span class="card-icon">${ICONS.daily}</span>
@@ -528,8 +538,8 @@
 
   function itemCreditHTML(q) {
     const item = itemsById.get(q.baseId);
-    if (!item || !item.images || !item.images.length) return '';
-    const im = item.images[0];
+    const im = q.image || (item && item.images && item.images[0]);
+    if (!im) return '';
     const author = im.author || 'Wikimedia Commons 贡献者';
     const lic = im.license || '开放许可';
     const licHtml = im.licenseUrl
@@ -603,6 +613,7 @@
   // media preload + timers
   // ------------------------------------------------------------
   function questionMedia(q) {
+    if (q.image && q.image.src) return q.image;
     if (q.type === 'id' || q.type === 'prop' || q.type === 'tag') {
       const it = itemsById.get(q.baseId);
       return it && it.images && it.images[0] ? it.images[0] : null;
@@ -1083,7 +1094,7 @@
       </div>
       ${opts.hudHTML || ''}
       <div class="play-layout ${hasMedia ? '' : 'no-media'}">
-        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"></div>` : ''}
+        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>${q.image ? '<div class="stage-hint">地图题：双指放大可看细节</div>' : ''}` : ''}
         <div class="qa-panel">
           ${promptHtml}
           <div class="answer-zone" id="answerZone"><div class="zone-loading">${hasMedia ? '图片加载中…' : '准备题目中…'}</div></div>
@@ -1153,7 +1164,7 @@
     const rand = rng(seed);
     const specs = [
       { cat: 'mineral', variants: ['id'] },
-      { cat: 'mineral', variants: ['formula', 'hardness', 'crystal', 'streak', 'cleavage', 'class', 'tag', 'reverse'] },
+      { cat: 'mineral', variants: ['formula', 'hardness', 'crystal', 'streak', 'class', 'tag', 'reverse'] },
       { cat: 'rock', variants: ['id'] },
       { cat: 'structure', variants: ['group', 'desc', 'tag', 'reverse'] },
       { cat: 'fossil', variants: ['id', 'phylum', 'fossilClass', 'tag', 'reverse'] },
@@ -1350,7 +1361,7 @@
   // ------------------------------------------------------------
   function loadTrainingPrefs() {
     const p = loadJson(K.trainingPrefs, {});
-    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite'];
+    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map'];
     if (recordsEnabled()) allowed.push('wrong');
     if (knowledgeMode) allowed.push('knowledge');
     const category = allowed.includes(p.category) ? p.category : 'all';
@@ -1360,8 +1371,8 @@
   function saveTrainingPrefs(prefs) { saveJson(K.trainingPrefs, prefs); }
 
   function trainingCategoryCounts() {
-    const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
-    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite'];
+    const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, map: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map'];
     if (knowledgeMode) cats.push('knowledge');
     for (const cat of cats) {
       counts[cat] = cat === 'knowledge'
@@ -1387,6 +1398,7 @@
       { key: 'fossil', title: '古生物', unit: '母题' },
       { key: 'weather', title: '大气与天气', unit: '母题' },
       { key: 'meteorite', title: '陨石', unit: '母题' },
+      { key: 'map', title: '地质图', unit: '道' },
     ];
     if (knowledgeMode) cats.push({ key: 'knowledge', title: '知识题', unit: '道' });
     cats.push({ key: 'wrong', title: '错题本', unit: '道' });
@@ -1410,7 +1422,7 @@
         <label class="knowledge-toggle training-knowledge" for="knowledgeToggle">
           <input type="checkbox" id="knowledgeToggle" ${knowledgeMode ? 'checked' : ''}>
           <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
-          <span class="knowledge-copy"><b>知识题模式</b></span>
+          <span class="knowledge-copy"><b>知识题（仅训练场）</b></span>
         </label>
         <div class="choice-row" style="margin-top:16px">
           ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
@@ -1637,7 +1649,7 @@
     if (!recordsEnabled()) return null;
     const raw = loadJson(K.towerSave, null);
     if (!raw || typeof raw !== 'object') return null;
-    if (raw.bankVersion !== BANK.version) { LS.removeItem(K.towerSave); return null; }
+    // 题库可以定期更新；只要计划中的题目还在，旧挑战进度就继续有效。
     if (!Array.isArray(raw.plan) || !raw.plan.length) return null;
     if (!(raw.floor >= 1 && raw.floor <= raw.plan.length)) return null;
     if (!raw.plan.every((id) => questionsById.has(id))) return null;
@@ -1935,7 +1947,7 @@
     const media = questionMedia(q);
     const hasMedia = !!media;
     const stageCard = hasMedia
-      ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"></div>`
+      ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>`
       : '';
     const hpPanel = (i) => {
       const ratio = g.hp[i] / 1500;
@@ -2674,7 +2686,7 @@
     const total = Number(stats.total) || 0;
     const correct = Number(stats.correct) || 0;
     const rate = total ? Math.round(correct / total * 100) : 0;
-    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'knowledge'];
+    const cats = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map', 'knowledge'];
     const rows = cats.map((cat) => {
       const c = stats.categories[cat] || { total: 0, correct: 0 };
       if (!c.total) return '';
