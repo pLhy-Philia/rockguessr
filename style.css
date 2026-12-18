@@ -208,6 +208,15 @@ img { max-width: 100%; display: block; }
 .hud-chip b { color: var(--ink); }
 .hud-chip.accent { border-color: #bcd6c9; background: var(--accent-soft); color: var(--accent); }
 .hud-chip.accent b { color: var(--accent); }
+.hint-card-btn { cursor: pointer; font-family: inherit; color: var(--accent); border-color: #bcd6c9; background: var(--accent-soft); }
+.hint-card-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--accent); }
+.hint-card-btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.tower-hint-box {
+  border: 1.5px solid #d9c7a2; background: var(--amber-soft); border-radius: 12px;
+  padding: 11px 14px; margin: 0 0 14px; font-size: 13px; line-height: 1.65; color: var(--ink);
+}
+.tower-hint-box[hidden] { display: none; }
+.tower-hint-box b { color: var(--accent); }
 .hp-wrap { flex: 1 1 220px; min-width: 180px; display: flex; align-items: center; gap: 9px; }
 .hp-track { height: 14px; flex: 1; border: 2px solid var(--line); border-radius: 999px; background: #f3efe6; overflow: hidden; }
 .hp-fill { height: 100%; width: 100%; background: var(--accent); transition: width .35s ease, background .35s ease; }

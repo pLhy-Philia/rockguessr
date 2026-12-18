@@ -717,6 +717,7 @@
     let done = false;
     let keyHandler = null;
     let keyListener = null;
+    let applyTreeHint = null;
 
     function removeKeyListener() {
       if (keyListener) {
@@ -1115,6 +1116,22 @@
           searchInput.blur();
         }
       });
+      applyTreeHint = (id) => {
+        if (done || !id || !nodes[id]) return false;
+        const node = nodes[id];
+        if (node.leaf) {
+          if (!node.parentId || !nodes[node.parentId]) return false;
+          treeState.current = node.parentId;
+        } else {
+          treeState.current = id;
+        }
+        treeState.selected = id;
+        treeState.query = '';
+        if (searchInput) searchInput.value = '';
+        treeState.focus = 0;
+        renderTreeBody();
+        return true;
+      };
       renderTreeBody();
     }
 
@@ -1130,6 +1147,7 @@
     return {
       submitTimeout() { if (!done) finish(null); },
       isDone() { return done; },
+      applyHintNode(id) { return applyTreeHint ? applyTreeHint(id) : false; },
     };
   }
 
@@ -1188,6 +1206,7 @@
           opts.onAnswer(selection);
         },
       });
+      if (opts.onReady) opts.onReady();
       if (opts.showTimer) startElapsedTimer(s);
     });
   }
@@ -1211,11 +1230,13 @@
     openModal(`<div class="modal-card">
       <div class="modal-top"><h2 style="margin:0;font-size:26px;font-weight:900">无限挑战规则</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
       <ul class="rules-list">
-        <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血。护盾会先吸收伤害。</li>
+        <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血，完全答对不扣血。护盾会先吸收伤害。</li>
         <li>第 1–50 层目标分从 250 逐步升到 650，51 层以后固定 650。</li>
         <li>无限挑战计时：25 秒内时间系数 1.0，60 秒后降为 0.65。得分 = 基础分 × 时间系数；完全答对至少 650 分，不会低于最高目标分。</li>
         <li>识别题要逐级选分类树；答到同一分支也能拿部分分。多选标签答错选项会扣分。</li>
         <li>每通过 5 层，从「回复生命 / 获得护盾 / 提升生命上限」里选一项奖励。</li>
+        <li>每通过 10 层，额外获得 1 张提示卡（第 10、20、30……层，自动发放，不占每 5 层的奖励选择）。</li>
+        <li>提示卡可在答题前使用一次：分类树会自动定位到按最低时间系数也至少能拿 500 分的层级；单选题、图片题和多选题给出文字线索。</li>
         <li>完全答对会让之后的伤害系数降低 0.05（最低 0.5）。</li>
         <li>生命归零即结束；最高到达层数会记入挑战榜。</li>
       </ul>
@@ -1669,6 +1690,122 @@
     const base = floor >= 51 ? 1.05 + 0.05 * (floor - 51) : 1;
     return Math.max(0.5, base - 0.05 * (mitigation || 0));
   }
+
+  const TOWER_HINT_MIN_SCORE = 500;
+
+  function towerNodeName(id) {
+    const node = BANK.tree && BANK.tree.nodes && BANK.tree.nodes[id];
+    return (node && node.name) || id;
+  }
+
+  function towerHintNodeFor(q) {
+    const item = itemsById.get(q.baseId);
+    const tree = item && item.tree;
+    if (!tree || !tree.length) return null;
+    const depth = tree.length;
+    // 以最低时间系数为基准，保证提示定位到的层级实际得分仍不低于 500。
+    const requiredBase = Math.ceil(TOWER_HINT_MIN_SCORE / TOWER_MIN_TIME_FACTOR);
+    for (let levels = 1; levels <= depth; levels++) {
+      const base = levels >= depth
+        ? 1000
+        : Math.round(100 + 900 * Math.pow((levels - 1) / (depth - 1), 1.3));
+      if (base >= requiredBase) {
+        return {
+          nodeId: tree[levels - 1],
+          levels,
+          depth,
+          base,
+          path: tree.slice(0, levels),
+        };
+      }
+    }
+    return null;
+  }
+
+  function towerItemHintParts(item, q) {
+    const facts = item.facts || {};
+    const variant = q.variant || '';
+    const parts = [];
+    const add = (text) => {
+      if (text && !parts.includes(text)) parts.push(text);
+    };
+    if (facts.formula && variant !== 'formula') add('化学式为 ' + facts.formula);
+    if (facts.hardness && variant !== 'hardness') add('莫氏硬度约 ' + facts.hardness);
+    if (facts.streak && variant !== 'streak') add('条痕通常为' + facts.streak);
+    if (facts.crystal && variant !== 'crystal') add('属于' + facts.crystal);
+    if (facts.chemicalClass && variant !== 'class') add('按成分属' + facts.chemicalClass);
+    if (facts.rockClass && variant !== 'rockclass') add('属于' + facts.rockClass);
+    if (facts.subClass) add('属于' + facts.subClass);
+    if (facts.group && variant !== 'group') add('类别为' + facts.group);
+    if (facts.definition && variant !== 'desc') add('特征：' + facts.definition);
+    if (item.age) add('时代：' + item.age);
+    if (item.group && variant !== 'group') add('类群：' + item.group);
+    if (!parts.length && item.treePath && item.treePath.length) {
+      add('分类位置：' + item.treePath.join(' › '));
+    }
+    return parts.slice(0, q.type === 'tag' ? 3 : 2);
+  }
+
+  function towerHintForQuestion(q) {
+    if (!q) return null;
+    if (q.type === 'id') {
+      const h = towerHintNodeFor(q);
+      if (h) {
+        const path = h.path.map(towerNodeName).map(esc).join(' › ');
+        const minScore = Math.round(h.base * TOWER_MIN_TIME_FACTOR);
+        return {
+          kind: 'tree',
+          nodeId: h.nodeId,
+          text: `<b>提示卡：</b>正确答案在「${path}」这一支；已帮你选到这一层，直接提交时即使按最低时间系数也至少能拿 <b>${fmt(minScore)}</b> 分。`,
+        };
+      }
+    }
+    const item = itemsById.get(q.baseId);
+    const parts = item ? towerItemHintParts(item, q) : [];
+    if (parts.length) {
+      const lead = q.type === 'tag' ? '可以从这些特征判断：' : '这个对象的线索：';
+      return { kind: 'text', text: `<b>提示卡：</b>${esc(lead)}${parts.map(esc).join('；')}。` };
+    }
+    if (q.explanation) {
+      const first = String(q.explanation).split(/[。！？!?]/)[0];
+      return { kind: 'text', text: `<b>提示卡：</b>${esc(first)}。` };
+    }
+    return { kind: 'text', text: '<b>提示卡：</b>结合图片和题干关键词判断。' };
+  }
+
+  function showTowerHintBox(html) {
+    const box = $('#towerHintBox');
+    if (!box) return;
+    box.innerHTML = html;
+    box.hidden = false;
+  }
+
+  function updateTowerHintButton() {
+    const btn = $('#btnTowerHint');
+    if (!btn) return;
+    const g = active;
+    const n = g && g.mode === 'tower' ? (Number(g.hints) || 0) : 0;
+    btn.innerHTML = '提示卡 <b>×' + fmt(n) + '</b>';
+    btn.disabled = !g || g.mode !== 'tower' || !g._zone || g.answered || !!g.hintUsed || n <= 0;
+  }
+
+  function useTowerHint() {
+    const g = active;
+    if (!g || g.mode !== 'tower' || g.answered || g.hintUsed || !(g.hints > 0)) return;
+    const q = questionsById.get(g.plan[g.floor - 1]);
+    const zone = g._zone;
+    if (!q || !zone) return;
+    const hint = towerHintForQuestion(q);
+    if (!hint) return;
+    if (hint.kind === 'tree') {
+      if (typeof zone.applyHintNode !== 'function' || !zone.applyHintNode(hint.nodeId)) return;
+    }
+    g.hints -= 1;
+    g.hintUsed = true;
+    showTowerHintBox(hint.text);
+    updateTowerHintButton();
+    saveTowerState();
+  }
   function buildTowerPlan(seed) {
     const rand = rng(seed);
     const used = new Set();
@@ -1737,6 +1874,7 @@
       mitigation: active.mitigation,
       totalScore: active.totalScore,
       perfectCount: active.perfectCount,
+      hints: Number(active.hints) || 0,
     });
     scheduleCloudSave();
   }
@@ -1746,8 +1884,8 @@
     const html = `${pageBarHTML('无限挑战')}
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">无限挑战</h1>
-        <p class="intro-text">每层一题，答错掉血；每 5 层选一次奖励。</p>
-        ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}。</div>` : ''}
+        <p class="intro-text">每层一题，答错掉血；每 5 层选一次奖励，每 10 层额外获得提示卡。</p>
+        ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}，提示卡 ${fmt(Number(save.hints) || 0)} 张。</div>` : ''}
         <div class="intro-actions">
           ${save ? `<button class="btn primary big" id="btnTowerContinue" type="button">继续上次挑战</button>
             <button class="btn soft" id="btnTowerNew" type="button">重新开始</button>` : `<button class="btn primary big" id="btnTowerStart" type="button">开始挑战</button>`}
@@ -1780,6 +1918,7 @@
       mitigation: 0,
       totalScore: 0,
       perfectCount: 0,
+      hints: 0,
       startedAt: 0,
       answered: false,
       _timerId: null,
@@ -1792,6 +1931,7 @@
     const save = loadTowerSave();
     if (!save) { showTowerIntro(); return; }
     active = Object.assign({ mode: 'tower', difficulty: 'hard', startedAt: 0, answered: false, _timerId: null, _zone: null }, save);
+    active.hints = Number(active.hints) || 0;
     renderTowerQuestion();
   }
 
@@ -1805,7 +1945,9 @@
       <div class="hp-wrap"><div class="hp-track"><div class="hp-fill ${hpCls}" style="width:${pct.toFixed(1)}%"></div></div><span class="hp-text">${fmt(g.hp)} / ${fmt(g.maxHp)}</span></div>
       <span class="hud-chip">护盾 <b>${fmt(g.shield)}</b></span>
       <span class="hud-chip">伤害系数 <b>×${towerCoeff(g.floor, g.mitigation).toFixed(2)}</b></span>
-    </div>`;
+      <button class="hud-chip hint-card-btn" id="btnTowerHint" type="button" disabled>提示卡 <b>×${fmt(Number(g.hints) || 0)}</b></button>
+    </div>
+    <div id="towerHintBox" class="tower-hint-box" hidden></div>`;
   }
 
   function renderTowerQuestion() {
@@ -1814,6 +1956,7 @@
     const q = questionsById.get(g.plan[g.floor - 1]);
     if (!q) { finishTower('ended'); return; }
     const target = towerTarget(g.floor);
+    g.hintUsed = false;
     renderSoloQuestion({
       title: '无限挑战',
       subtitle: `第 ${fmt(g.floor)} 层 · 目标 ${fmt(target)} 分 · 困难版`,
@@ -1821,8 +1964,11 @@
       question: q,
       showTimer: true,
       hudHTML: towerHudHTML(g, target),
+      onReady: updateTowerHintButton,
       onAnswer: handleTowerAnswer,
     });
+    const hintBtn = $('#btnTowerHint');
+    if (hintBtn) hintBtn.addEventListener('click', useTowerHint);
   }
 
   function handleTowerAnswer(selection) {
@@ -1874,6 +2020,7 @@
     if (!g || g.mode !== 'tower') return;
     const heal = Math.min(g.maxHp - g.hp, Math.round(g.maxHp * 0.2));
     const shieldAdd = Math.min(900 - g.shield, 300);
+    const hintBonus = g.floor % 10 === 0 ? 1 : 0;
     const options = [
       { key: 'heal', title: `回复 ${fmt(Math.max(0, Math.round(g.maxHp * 0.2)))} 生命`, sub: heal > 0 ? `当前 ${fmt(g.hp)} / ${fmt(g.maxHp)}，最多不超过上限` : '生命已满，暂时用不上', disabled: heal <= 0 },
       { key: 'shield', title: '获得 300 护盾', sub: shieldAdd > 0 ? `当前护盾 ${fmt(g.shield)}，护盾上限 900` : '护盾已满，暂时用不上', disabled: shieldAdd <= 0 },
@@ -1882,7 +2029,8 @@
     openModal(`<div class="modal-card">
       <div class="result-head"><span class="badge green">第 ${fmt(g.floor)} 层通过</span><span class="result-note">选择一项奖励</span></div>
       <h2 class="result-answer">喘口气，继续往下</h2>
-      <p class="result-note">生命 ${fmt(g.hp)} / ${fmt(g.maxHp)} · 护盾 ${fmt(g.shield)} · 下一层目标 ${fmt(towerTarget(g.floor + 1))} 分</p>
+      <p class="result-note">生命 ${fmt(g.hp)} / ${fmt(g.maxHp)} · 护盾 ${fmt(g.shield)} · 提示卡 ×${fmt(Number(g.hints) || 0)} · 下一层目标 ${fmt(towerTarget(g.floor + 1))} 分</p>
+      ${hintBonus ? `<div class="rule-card"><b>第 ${fmt(g.floor)} 层额外奖励：</b>提示卡 ×1。选完下面的奖励后会自动放入背包。</div>` : ''}
       <div class="choice-grid" style="margin-top:14px">
         ${options.map((o) => `<button class="choice" type="button" data-reward="${o.key}" ${o.disabled ? 'disabled' : ''}><span class="choice-title">${o.title}</span><span class="choice-sub">${o.sub}</span></button>`).join('')}
       </div>
@@ -1894,6 +2042,7 @@
         if (key === 'heal') g.hp = Math.min(g.maxHp, g.hp + Math.round(g.maxHp * 0.2));
         else if (key === 'shield') g.shield = Math.min(900, g.shield + 300);
         else if (key === 'fortify') { g.maxHp += 200; g.hp = Math.min(g.maxHp, g.hp + 200); }
+        if (hintBonus) g.hints = (Number(g.hints) || 0) + hintBonus;
         closeModal();
         advanceTower();
       });
