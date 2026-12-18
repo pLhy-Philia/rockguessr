@@ -34,7 +34,6 @@
 
   const K = {
     difficulty: 'rg_difficulty_v1',
-    nickname: 'rg_nickname_v1',
     stats: 'rg_stats_v1',
     wrong: 'rg_wrong_v1',
     daily: 'rg_daily_v1',
@@ -42,7 +41,7 @@
     towerBest: 'rg_tower_best_v1',
     trainingPrefs: 'rg_training_prefs_v1',
     knowledgeMode: 'rg_knowledge_mode_v1',
-    drillPrefs: 'rg_drill_prefs_v1',
+    authUser: 'rg_auth_user_v1',
   };
 
   function loadJson(key, fallback) {
@@ -62,7 +61,7 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
-  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', knowledge: '知识题', drill: '地科刷题', all: '全部', wrong: '错题本' };
+  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', knowledge: '知识题', all: '全部', wrong: '错题本' };
   const VARIANT_LABEL = {
     id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
     cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征',
@@ -74,7 +73,12 @@
   // ------------------------------------------------------------
   let difficulty = loadJson(K.difficulty, 'hard') === 'simple' ? 'simple' : 'hard';
   let knowledgeMode = loadJson(K.knowledgeMode, false) === true;
-  let nickname = String(loadJson(K.nickname, '') || '').trim().slice(0, 16);
+  let authUser = IS_OFFLINE_BUILD ? null : loadJson(K.authUser, null);
+  if (!authUser || typeof authUser !== 'object' || !authUser.jwt) authUser = null;
+  let authBusy = false;
+  let authRefreshPromise = null;
+  let cloudSaveTimer = null;
+  let cloudSavePromise = Promise.resolve();
   let stats = loadStats();
   let wrongBook = loadJson(K.wrong, []);
   if (!Array.isArray(wrongBook)) wrongBook = [];
@@ -110,8 +114,7 @@
   }
   for (const cat of Object.keys(catalog)) catalog[cat].sort((a, b) => a.localeCompare(b));
 
-  function loadStats() {
-    const s = loadJson(K.stats, null);
+  function normalizeStats(s) {
     if (!s || typeof s !== 'object') return { total: 0, correct: 0, categories: {} };
     return {
       total: Number(s.total) || 0,
@@ -119,6 +122,7 @@
       categories: s.categories && typeof s.categories === 'object' ? s.categories : {},
     };
   }
+  function loadStats() { return normalizeStats(loadJson(K.stats, null)); }
   function saveStats() { saveJson(K.stats, stats); }
   function validWrongQuestionIds() {
     return wrongBook.filter((id) => {
@@ -127,10 +131,12 @@
     });
   }
   function addWrong(qid) {
+    if (!recordsEnabled()) return;
     wrongBook = [qid, ...wrongBook.filter((x) => x !== qid)].slice(0, 300);
     saveJson(K.wrong, wrongBook);
   }
   function removeWrong(qid) {
+    if (!recordsEnabled()) return;
     const n = wrongBook.filter((x) => x !== qid);
     if (n.length !== wrongBook.length) {
       wrongBook = n;
@@ -138,6 +144,7 @@
     }
   }
   function recordAnswerStats(q, res) {
+    if (!recordsEnabled()) return;
     stats.total += 1;
     if (res.perfect) stats.correct += 1;
     const cat = q.category || 'fossil';
@@ -147,6 +154,7 @@
     saveStats();
     if (res.perfect) removeWrong(q.id);
     else addWrong(q.id);
+    scheduleCloudSave();
   }
 
   // ------------------------------------------------------------
@@ -209,28 +217,26 @@
     duo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17.2" cy="9.2" r="2.4"/><path d="M17.2 14.2c2.4 0 4.2 1.7 4.2 4.2"/></svg>',
     training: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5c3.2-.8 5.2-.3 8 1.5 2.8-1.8 4.8-2.3 8-1.5v13c-3.2-.8-5.2-.3-8 1.5-2.8-1.8-4.8-2.3-8-1.5Z"/><path d="M12 7v13M7 9.4h2M15 9.4h2"/></svg>',
     stats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
-    drill: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h11.5A2.5 2.5 0 0 1 19 7v13H7.5A2.5 2.5 0 0 1 5 17.5Z"/><path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H19M9 8h6M9 11.5h4"/></svg>',
+    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 21c0-3.8 3.1-6.4 7.5-6.4s7.5 2.6 7.5 6.4"/></svg>',
   };
 
   function brandHTML() {
-    return `<div class="brand"><span class="brand-mark">${ICONS.brand}</span><span class="brand-copy"><span class="brand-title">RockGuessr</span><span class="brand-sub">地球科学看图猜谜 · 训练场</span></span></div>`;
+    return `<div class="brand"><span class="brand-mark">${ICONS.brand}</span><span class="brand-copy"><span class="brand-title">RockGuessr</span><span class="brand-sub">看图猜地球</span></span></div>`;
   }
   function homeTopbarHTML() {
-    return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="text-btn" id="btnStats" type="button">我的记录</button><button class="text-btn" id="btnCredits" type="button">图片来源</button></div></header>`;
+    const authMode = onlineAuthAvailable();
+    if (authMode && !authUser) {
+      return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="pill-btn" id="btnStats" type="button" title="登录或注册">${ICONS.user}<span>登录</span></button></div></header>`;
+    }
+    const label = authMode && authUser ? esc(authUser.nickname || '我的记录') : '我的记录';
+    return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="pill-btn" id="btnStats" type="button" title="我的记录">${ICONS.stats}<span>${label}</span></button></div></header>`;
   }
   function footHTML() {
     const c = BANK.counts || {};
     return `<footer class="home-foot">
-      <span>图像母题 ${fmt(c.specimens)}</span><span class="dot"></span>
-      <span>古生物母题 ${fmt(c.fossils)}</span><span class="dot"></span>
-      <span>大气母题 ${fmt(c.weather)}</span><span class="dot"></span>
-      <span>知识题 ${fmt(c.knowledge)}</span><span class="dot"></span>
-      <span>派生题 ${fmt(c.questions)}</span><span class="dot"></span>
-      <span>陨石 ${fmt(c.meteorites)}</span><span class="dot"></span>
-      <span>题图 ${fmt(c.images)}</span><span class="dot"></span>
-      <a href="#" id="footCredits">图片来源与许可</a><span class="dot"></span>
-      ${IS_OFFLINE_BUILD ? '' : '<a href="rockguessr.html">单文件 HTML</a><span class="dot"></span>'}
-      <span>题库 ${esc(BANK.version)}</span>
+      <span>${fmt(c.specimens)} 个图像母题 · ${fmt(c.questions)} 道题</span><span class="dot"></span>
+      <a href="#" id="footCredits">图片来源</a>
+      ${IS_OFFLINE_BUILD ? '' : `<span class="dot"></span><a href="rockguessr.html?v=${encodeURIComponent(BANK.version)}">离线版</a>`}
     </footer>`;
   }
 
@@ -245,8 +251,8 @@
   }
   function difficultySegHTML() {
     return `<div class="diff-seg" role="group" aria-label="难度">
-      <button class="diff-btn ${difficulty === 'simple' ? 'active' : ''}" type="button" data-diff="simple">简单版 10 选 1</button>
-      <button class="diff-btn ${difficulty === 'hard' ? 'active' : ''}" type="button" data-diff="hard">困难版 分类树</button>
+      <button class="diff-btn ${difficulty === 'simple' ? 'active' : ''}" type="button" data-diff="simple">简单</button>
+      <button class="diff-btn ${difficulty === 'hard' ? 'active' : ''}" type="button" data-diff="hard">困难</button>
     </div>`;
   }
   function bindDifficultySeg(root, onChange) {
@@ -265,95 +271,32 @@
   // home
   // ------------------------------------------------------------
   function homeHTML() {
-    const c = BANK.counts || {};
     const today = todayStr();
-    const dailyDone = dailyRecords[today];
-    const save = loadTowerSave();
-    const wrongN = validWrongQuestionIds().length;
+    const records = recordsEnabled();
+    const dailyDone = records ? dailyRecords[today] : null;
+    const save = records ? loadTowerSave() : null;
+    const wrongN = records ? validWrongQuestionIds().length : 0;
+    const best = records ? (Number(towerBest.bestFloor) || 0) : 0;
     return `${homeTopbarHTML()}
-    <section class="home-hero">
-      <div>
-        <div class="eyebrow">ROCKGUESSR · EARTH SCIENCE TRAINING</div>
-        <h1 class="home-title">看图识地球，<br>认出身边的<em>世界</em>。</h1>
-        <p class="home-sub">从矿物、岩石、地质构造、古生物化石，到云和天气现象，再到陨石，都用真实照片出题。既要猜得中，也要说得清为什么。想刷 CESO 风格的知识题，就打开下面的知识题模式。</p>
-      </div>
-      <aside class="hero-card" aria-label="题库库存">
-        <h3>题库库存</h3>
-        <div class="hero-counts">
-          <div><b>${fmt(c.specimens)}</b><span>图像母题</span></div>
-          <div><b>${fmt(c.fossils)}</b><span>古生物母题</span></div>
-          <div><b>${fmt(c.weather)}</b><span>大气母题</span></div>
-          <div><b>${fmt(c.knowledge)}</b><span>知识题（可选）</span></div>
-          <div><b>${fmt(c.questions)}</b><span>派生题目</span></div>
-          <div><b>${fmt(c.images)}</b><span>题图总数</span></div>
-        </div>
-      </aside>
-    </section>
-    <section class="difficulty-panel">
-      <div><span class="diff-label">双人同屏 / 训练场难度</span><span class="hint">每日挑战与无限爬塔固定为困难版</span></div>
-      ${difficultySegHTML()}
-    </section>
-    <section class="knowledge-panel">
-      <label class="knowledge-toggle" for="knowledgeToggle">
-        <input type="checkbox" id="knowledgeToggle" ${knowledgeMode ? 'checked' : ''}>
-        <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
-        <span class="knowledge-copy">
-          <b>知识题模式（刷题）</b>
-          <span>${knowledgeMode ? '已开启：训练场和“地科刷题”会出现知识题；每日、爬塔、双人仍只出带图题。' : '默认关闭：所有模式只出带图题。勾选后解锁“地科刷题”，训练场也会加入知识题。'}</span>
-        </span>
-      </label>
-    </section>
     <main class="menu-grid">
       <div class="menu-card wide" role="button" tabindex="0" data-mode="daily">
-        <div class="card-top"><span class="card-icon">${ICONS.daily}</span><span class="card-tag">固定困难 · 分类树</span></div>
+        <span class="card-icon">${ICONS.daily}</span>
         <div class="card-title">每日挑战</div>
-        <div class="card-sub">每天 6 题，所有人同一套题。答得越快，时间系数越高。</div>
-        <div class="card-bottom">
-          <span class="card-note">${dailyDone ? '今日已完成 · ' + fmt(dailyDone.score) + ' 分' : '每天 6 题'}</span>
-          <span class="spacer"></span>
-          <button class="mini-btn" type="button" data-rank="daily">每日排名</button>
-        </div>
+        ${dailyDone ? `<div class="card-status">今日已完成 · ${fmt(dailyDone.score)} 分</div>` : ''}
       </div>
-      ${knowledgeMode ? `<div class="menu-card wide drill-card" role="button" tabindex="0" data-mode="drill">
-        <div class="card-top"><span class="card-icon">${ICONS.drill}</span><span class="card-tag">知识题模式 · 已开启</span></div>
-        <div class="card-title">地科刷题</div>
-        <div class="card-sub">CESO 风格的地球科学知识题。可以只刷知识题，也可以把知识题和图像题混在一起练；答完立刻看解析。</div>
-        <div class="card-bottom">
-          <span class="card-note">知识题 ${fmt(c.knowledge)} 道 · 可选专项或混合</span>
-          <span class="spacer"></span>
-          <span class="card-note">仅知识题模式开启时出现</span>
-        </div>
-      </div>` : ''}
       <div class="menu-card" role="button" tabindex="0" data-mode="tower">
-        <div class="card-top"><span class="card-icon">${ICONS.tower}</span><span class="card-tag">固定困难 · 分类树</span></div>
-        <div class="card-title">无限爬塔</div>
-        <div class="card-sub">1500 点生命，答得低于目标就掉血；每 5 层选一次奖励。</div>
-        <div class="card-bottom">
-          <span class="card-note">${save ? '继续：第 ' + fmt(save.floor) + ' 层' : '每 5 层奖励'}</span>
-          <span class="spacer"></span>
-          <button class="mini-btn" type="button" data-rules="tower">规则</button>
-          <button class="mini-btn" type="button" data-rank="tower">爬塔榜</button>
-        </div>
+        <span class="card-icon">${ICONS.tower}</span>
+        <div class="card-title">无限挑战</div>
+        ${save ? `<div class="card-status">继续 · 第 ${fmt(save.floor)} 层</div>` : best ? `<div class="card-status">最高 · 第 ${fmt(best)} 层</div>` : ''}
       </div>
       <div class="menu-card" role="button" tabindex="0" data-mode="duo">
-        <div class="card-top"><span class="card-icon">${ICONS.duo}</span><span class="card-tag">${esc(diffShort())} · 6 题</span></div>
+        <span class="card-icon">${ICONS.duo}</span>
         <div class="card-title">双人同屏</div>
-        <div class="card-sub">一块屏幕，两边各自作答。分数差会变成伤害，血量先归零者败。</div>
-        <div class="card-bottom">
-          <span class="card-note">适合课堂与朋友对战</span>
-          <span class="spacer"></span>
-          <button class="mini-btn" type="button" data-mode-link="duo">规则</button>
-        </div>
       </div>
       <div class="menu-card wide" role="button" tabindex="0" data-mode="training">
-        <div class="card-top"><span class="card-icon">${ICONS.training}</span><span class="card-tag">无时间压力</span></div>
+        <span class="card-icon">${ICONS.training}</span>
         <div class="card-title">训练场</div>
-        <div class="card-sub">按矿物、岩石、地质构造、古生物、大气与天气、陨石专项练习，每次 10–30 题，答完马上看解析。${knowledgeMode ? '知识题模式已开启，训练场也会出现知识题。' : ''}</div>
-        <div class="card-bottom">
-          <span class="card-note">${wrongN ? '错题本有 ' + fmt(wrongN) + ' 道可以重练' : '错题会自动进错题本'}</span>
-          <span class="spacer"></span>
-          <span class="card-note">当前：${esc(diffShort())}</span>
-        </div>
+        ${wrongN ? `<div class="card-status">错题 ${fmt(wrongN)} 道</div>` : ''}
       </div>
     </main>
     ${footHTML()}`;
@@ -361,26 +304,14 @@
 
   function bindHome() {
     const statsBtn = $('#btnStats');
-    if (statsBtn) statsBtn.addEventListener('click', openStatsModal);
-    const creditsBtn = $('#btnCredits');
-    if (creditsBtn) creditsBtn.addEventListener('click', openCreditsModal);
+    if (statsBtn) statsBtn.addEventListener('click', () => {
+      if (onlineAuthAvailable() && !authUser) openAuth('login', showHome);
+      else openStatsModal();
+    });
     const footCredits = $('#footCredits');
     if (footCredits) footCredits.addEventListener('click', (e) => { e.preventDefault(); openCreditsModal(); });
-
-    bindDifficultySeg(app, showHome);
-
-    const knowledgeToggle = $('#knowledgeToggle');
-    if (knowledgeToggle) knowledgeToggle.addEventListener('change', () => {
-      knowledgeMode = !!knowledgeToggle.checked;
-      saveJson(K.knowledgeMode, knowledgeMode);
-      showHome();
-    });
-
     $$('.menu-card', app).forEach((card) => {
-      card.addEventListener('click', (e) => {
-        if (e.target instanceof Element && e.target.closest('button, a')) return;
-        openMode(card.dataset.mode);
-      });
+      card.addEventListener('click', () => openMode(card.dataset.mode));
       card.addEventListener('keydown', (e) => {
         if (e.target !== card) return;
         if (e.key === 'Enter' || e.key === ' ') {
@@ -389,18 +320,6 @@
         }
       });
     });
-    $$('[data-rank]', app).forEach((btn) => btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      showLeaderboard(btn.dataset.rank);
-    }));
-    $$('[data-rules]', app).forEach((btn) => btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openTowerRulesModal();
-    }));
-    $$('[data-mode-link]', app).forEach((btn) => btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openMode(btn.dataset.modeLink);
-    }));
   }
 
   function openMode(mode) {
@@ -408,7 +327,6 @@
     else if (mode === 'tower') showTowerIntro();
     else if (mode === 'duo') showDuoIntro();
     else if (mode === 'training') showTrainingSetup();
-    else if (mode === 'drill') showDrillSetup();
   }
 
   function showHome() {
@@ -1141,6 +1059,16 @@
   // ------------------------------------------------------------
   // solo question screen
   // ------------------------------------------------------------
+  function goBackFromGame() {
+    const mode = active && active.mode;
+    if (active) { stopTimer(active); active = null; }
+    if (mode === 'training') showTrainingSetup();
+    else if (mode === 'daily') showDailyIntro();
+    else if (mode === 'tower') showTowerIntro();
+    else if (mode === 'duo') showDuoIntro();
+    else goHome();
+  }
+
   function renderSoloQuestion(opts) {
     const s = active;
     const q = opts.question;
@@ -1155,7 +1083,7 @@
       </div>
       ${opts.hudHTML || ''}
       <div class="play-layout ${hasMedia ? '' : 'no-media'}">
-        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"><div class="stage-credit">图片来自开放授权素材或用户授权相册 · 答题后显示作者与许可</div></div>` : ''}
+        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"></div>` : ''}
         <div class="qa-panel">
           ${promptHtml}
           <div class="answer-zone" id="answerZone"><div class="zone-loading">${hasMedia ? '图片加载中…' : '准备题目中…'}</div></div>
@@ -1164,7 +1092,7 @@
     </div>`;
     const token = setView(html);
     const back = $('#gameBack');
-    if (back) back.addEventListener('click', () => goHome());
+    if (back) back.addEventListener('click', goBackFromGame);
     s._timerId = null;
     s.startedAt = 0;
     s.answered = false;
@@ -1191,7 +1119,8 @@
   // page header helper
   // ------------------------------------------------------------
   function pageBarHTML(title, sub) {
-    return `<div class="game-bar"><button class="back-btn" id="pageBack" type="button">← 返回主页</button><div class="game-title">${esc(title)}<small>${esc(sub || '')}</small></div></div>`;
+    const small = sub ? `<small>${esc(sub)}</small>` : '';
+    return `<div class="game-bar"><button class="back-btn" id="pageBack" type="button">← 返回主页</button><div class="game-title">${esc(title)}${small}</div></div>`;
   }
   function bindPageBack() {
     const b = $('#pageBack');
@@ -1203,7 +1132,7 @@
 
   function openTowerRulesModal() {
     openModal(`<div class="modal-card">
-      <div class="modal-top"><h2 style="margin:0;font-size:26px;font-weight:900">无限爬塔规则</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <div class="modal-top"><h2 style="margin:0;font-size:26px;font-weight:900">无限挑战规则</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
       <ul class="rules-list">
         <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血。护盾会先吸收伤害。</li>
         <li>第 1–50 层目标分从 250 逐步升到 650，51 层以后固定 650。</li>
@@ -1211,7 +1140,7 @@
         <li>识别题要逐级选分类树；答到同一分支也能拿部分分。多选标签答错选项会扣分。</li>
         <li>每通过 5 层，从「回复生命 / 获得护盾 / 提升生命上限」里选一项奖励。</li>
         <li>完全答对会让之后的伤害系数降低 0.05（最低 0.5）。</li>
-        <li>生命归零即结束；最高到达层数会记入爬塔榜。</li>
+        <li>生命归零即结束；最高到达层数会记入挑战榜。</li>
       </ul>
       <div class="modal-actions"><button class="btn primary" type="button" data-modal-close>知道了</button></div>
     </div>`, { dismissible: true });
@@ -1255,17 +1184,12 @@
 
   function showDailyIntro() {
     const day = todayStr();
-    const rec = dailyRecords[day];
+    const rec = recordsEnabled() ? dailyRecords[day] : null;
     const html = `${pageBarHTML('每日挑战', dateLabel(day))}
       <div class="intro-wrap"><div class="intro-card">
-        <div class="intro-kicker">
-          <span class="badge dark">固定困难 · 分类树</span>
-          <span class="badge ${rec ? 'green' : 'blue'}">${rec ? '今日已完成' : '每天 6 题'}</span>
-          <span class="badge plain">全站同题</span>
-        </div>
         <h1 class="intro-title">每日挑战</h1>
         ${rec ? `
-          <p class="intro-text">你今天已经完成了每日挑战。下面这些成绩只在本机保存；想上全服榜就登记一个昵称。</p>
+          <p class="intro-text">今天已经完成了。</p>
           <div class="metric-grid">
             <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt((rec.total || 6) * 1000)}</span></div>
             <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
@@ -1273,29 +1197,19 @@
           </div>
           <div id="dailySubmitArea"></div>
           <div class="intro-actions">
-            <button class="btn primary" id="btnDailyPractice" type="button">再练一次（不计榜）</button>
-            <button class="btn" id="btnDailyRank" type="button">查看每日排名</button>
-            <button class="btn soft" id="btnDailyHome" type="button">返回主页</button>
+            <button class="btn primary" id="btnDailyPractice" type="button">再练一次</button>
+            <button class="btn" id="btnDailyRank" type="button">每日排名</button>
           </div>
         ` : `
-          <p class="intro-text">每天 6 题，全站同一套题。先看照片，再选择名称或特征；所有题目都带解析。</p>
-          <ul class="rules-list">
-            <li>固定困难版：看图识别题使用分类树逐级选择，答到正确的上一级也能拿部分分。</li>
-            <li>每题基础分 1000；25 秒内不扣时间分，60 秒后时间系数降到 0.5。</li>
-            <li>会出现看图单选、多选标签和读图题；多选标签选错会倒扣。</li>
-            <li>每天同一昵称只记录第一次成绩；不登记昵称也可以本地游玩。</li>
-            <li>题目按日期固定；换设备当天题目仍相同（题库版本一致时）。</li>
-          </ul>
+          <p class="intro-text">每天 6 题，全站同题。答得越快，得分越高。</p>
           <div class="intro-actions">
             <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
-            <button class="btn" id="btnDailyRank" type="button">查看每日排名</button>
-            <button class="btn soft" id="btnDailyHome" type="button">返回主页</button>
+            <button class="btn" id="btnDailyRank" type="button">每日排名</button>
           </div>
         `}
       </div></div>`;
     setView(html);
     bindPageBack();
-    const back = $('#btnDailyHome'); if (back) back.addEventListener('click', goHome);
     const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
     const start = $('#btnDailyStart'); if (start) start.addEventListener('click', () => startDaily(true));
     const practice = $('#btnDailyPractice'); if (practice) practice.addEventListener('click', () => startDaily(false));
@@ -1308,7 +1222,7 @@
     const questions = pickShowcaseQuestions(day + '|daily-v1');
     active = {
       mode: 'daily',
-      official: !!official && !dailyRecords[day],
+      official: !!official && recordsEnabled() && !dailyRecords[day],
       day,
       difficulty: 'hard',
       questions,
@@ -1379,7 +1293,7 @@
     if (!g || g.mode !== 'daily') return;
     const day = g.day;
     let record = null;
-    if (g.official) {
+    if (g.official && recordsEnabled()) {
       if (!dailyRecords[day]) {
         dailyRecords[day] = {
           date: day,
@@ -1391,6 +1305,7 @@
           submitted: false,
         };
         saveJson(K.daily, dailyRecords);
+        scheduleCloudSave();
       }
       record = dailyRecords[day];
     }
@@ -1418,15 +1333,12 @@
         ${summary.official && record ? '<div class="summary-block"><h3>每日排行榜</h3><div id="dailySubmitArea"></div></div>' : ''}
         <div class="summary-block">
           <div class="summary-actions">
-            <button class="btn" id="btnDailyPractice2" type="button">再练一次（不计榜）</button>
-            <button class="btn" id="btnDailyRank2" type="button">查看每日排名</button>
-            <span class="left"></span>
-            <button class="btn primary" id="btnDailyHome2" type="button">返回主页</button>
+            <button class="btn primary" id="btnDailyPractice2" type="button">再练一次</button>
+            <button class="btn" id="btnDailyRank2" type="button">每日排名</button>
           </div>
         </div>
       </div></div>`);
     bindPageBack();
-    const back = $('#btnDailyHome2'); if (back) back.addEventListener('click', goHome);
     const rank = $('#btnDailyRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily'));
     const practice = $('#btnDailyPractice2'); if (practice) practice.addEventListener('click', () => startDaily(false));
     const area = $('#dailySubmitArea');
@@ -1438,7 +1350,8 @@
   // ------------------------------------------------------------
   function loadTrainingPrefs() {
     const p = loadJson(K.trainingPrefs, {});
-    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'wrong'];
+    const allowed = ['all', 'mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite'];
+    if (recordsEnabled()) allowed.push('wrong');
     if (knowledgeMode) allowed.push('knowledge');
     const category = allowed.includes(p.category) ? p.category : 'all';
     const count = [10, 20, 30].includes(Number(p.count)) ? Number(p.count) : 20;
@@ -1467,41 +1380,43 @@
       saveTrainingPrefs(prefs);
     }
     const cats = [
-      { key: 'all', title: '全部题库', sub: knowledgeMode ? '矿物、岩石、构造、古生物、大气、陨石、知识题混合出题' : '矿物、岩石、构造、古生物、大气、陨石六个模块混合出题', unit: '道' },
-      { key: 'mineral', title: '矿物', sub: '化学成分、晶系、条痕与名称', unit: '母题' },
-      { key: 'rock', title: '岩石', sub: '岩浆岩、沉积岩、变质岩', unit: '母题' },
-      { key: 'structure', title: '地质构造', sub: '褶皱、断层、层理与原生构造', unit: '母题' },
-      { key: 'fossil', title: '古生物', sub: '三叶虫、菊石、腕足、恐龙等完整分类', unit: '母题' },
-      { key: 'weather', title: '大气与天气', sub: '云属、云种与各种天气现象', unit: '母题' },
-      { key: 'meteorite', title: '陨石', sub: '球粒陨石、铁陨石、石铁陨石等', unit: '母题' },
+      { key: 'all', title: '全部', unit: '道' },
+      { key: 'mineral', title: '矿物', unit: '母题' },
+      { key: 'rock', title: '岩石', unit: '母题' },
+      { key: 'structure', title: '地质构造', unit: '母题' },
+      { key: 'fossil', title: '古生物', unit: '母题' },
+      { key: 'weather', title: '大气与天气', unit: '母题' },
+      { key: 'meteorite', title: '陨石', unit: '母题' },
     ];
-    if (knowledgeMode) cats.push({ key: 'knowledge', title: '知识题', sub: 'CESO 风格的地球科学知识题，专门刷题', unit: '道' });
-    cats.push({ key: 'wrong', title: '错题本', sub: '只练之前没完全答对的题', unit: '道' });
-    const html = `${pageBarHTML('训练场', '无时间压力 · 答完即看解析')}
+    if (knowledgeMode) cats.push({ key: 'knowledge', title: '知识题', unit: '道' });
+    cats.push({ key: 'wrong', title: '错题本', unit: '道' });
+    const html = `${pageBarHTML('训练场')}
       <div class="setup-card">
         <h1 class="setup-title">训练场</h1>
-        <p class="setup-sub">选择模块和题量，答完每题立即看到正确答案、证据和解析。答错的题会自动进入错题本。</p>
-        <div class="difficulty-panel" style="margin-bottom:18px">
-          <div><span class="diff-label">识别题难度</span><span class="hint">简单版 10 选 1 / 困难版 分类树</span></div>
+        <div class="difficulty-panel" style="margin-bottom:16px">
+          <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
         </div>
-        <div class="section-label">题库模块</div>
-        <div class="choice-grid">
-          ${cats.map((c) => `
-            <button class="choice ${prefs.category === c.key ? 'active' : ''}" type="button" data-cat="${c.key}" ${c.key === 'wrong' && counts.wrong === 0 ? 'disabled' : ''}>
-              <span class="choice-count">${fmt(counts[c.key])} ${c.unit || '道'}</span>
+        <div class="choice-grid cat-grid">
+          ${cats.map((c) => {
+            const locked = c.key === 'wrong' && !recordsEnabled();
+            return `
+            <button class="choice ${prefs.category === c.key ? 'active' : ''} ${locked ? 'locked' : ''}" type="button" data-cat="${c.key}" data-locked="${locked ? '1' : '0'}" ${c.key === 'wrong' && counts.wrong === 0 && !locked ? 'disabled' : ''}>
+              <span class="choice-count">${locked ? '登录后' : fmt(counts[c.key]) + ' ' + (c.unit || '道')}</span>
               <span class="choice-title">${c.title}</span>
-              <span class="choice-sub">${c.sub}</span>
-            </button>
-          `).join('')}
+            </button>`;
+          }).join('')}
         </div>
-        <div class="section-label">每组题量</div>
-        <div class="choice-row">
+        <label class="knowledge-toggle training-knowledge" for="knowledgeToggle">
+          <input type="checkbox" id="knowledgeToggle" ${knowledgeMode ? 'checked' : ''}>
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
+          <span class="knowledge-copy"><b>知识题模式</b></span>
+        </label>
+        <div class="choice-row" style="margin-top:16px">
           ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
         </div>
         <div class="intro-actions">
           <button class="btn primary big" id="btnTrainingStart" type="button">开始训练</button>
-          <button class="btn soft" id="btnTrainingHome" type="button">返回主页</button>
         </div>
       </div>`;
     setView(html);
@@ -1509,6 +1424,7 @@
     bindDifficultySeg(app, showTrainingSetup);
     $$('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
       if (btn.disabled) return;
+      if (btn.dataset.locked === '1') { openAuth('login', showTrainingSetup); return; }
       prefs.category = btn.getAttribute('data-cat');
       saveTrainingPrefs(prefs);
       showTrainingSetup();
@@ -1518,7 +1434,12 @@
       saveTrainingPrefs(prefs);
       showTrainingSetup();
     }));
-    const home = $('#btnTrainingHome'); if (home) home.addEventListener('click', goHome);
+    const kt = $('#knowledgeToggle');
+    if (kt) kt.addEventListener('change', () => {
+      knowledgeMode = !!kt.checked;
+      saveJson(K.knowledgeMode, knowledgeMode);
+      showTrainingSetup();
+    });
     const startBtn = $('#btnTrainingStart');
     if (startBtn) startBtn.addEventListener('click', () => {
       const qs = buildTrainingQuestions(prefs.category, prefs.count);
@@ -1539,6 +1460,7 @@
       return shuffleWith(BANK.questions.filter((q) => q.category === 'knowledge'), rand).slice(0, n);
     }
     if (category === 'wrong') {
+      if (!recordsEnabled()) return [];
       return shuffleWith(validWrongQuestionIds(), rand).slice(0, n).map((id) => questionsById.get(id)).filter(Boolean);
     }
     let baseIds;
@@ -1560,7 +1482,7 @@
     return out;
   }
 
-  function startTraining(questions, category, options) {
+  function startTraining(questions, category) {
     active = {
       mode: 'training',
       difficulty,
@@ -1571,8 +1493,6 @@
       total: questions.length,
       startedAt: 0,
       answered: false,
-      title: (options && options.title) || '训练场',
-      origin: (options && options.origin) || 'training',
       _timerId: null,
       _zone: null,
     };
@@ -1585,7 +1505,7 @@
     const q = g.questions[g.index];
     if (!q) { finishTraining(); return; }
     renderSoloQuestion({
-      title: g.title || '训练场',
+      title: '训练场',
       subtitle: `${CAT_LABEL[g.category] || '全部'} · 第 ${g.index + 1} / ${g.total} 题 · ${diffShort(g.difficulty)}`,
       difficulty: g.difficulty,
       question: q,
@@ -1626,117 +1546,33 @@
   function finishTraining() {
     const g = active;
     if (!g || g.mode !== 'training') return;
-    const summary = { total: g.total, correct: g.correctCount, category: g.category, origin: g.origin };
-    const title = g.title || '训练场';
-    const origin = g.origin || 'training';
+    const summary = { total: g.total, correct: g.correctCount, category: g.category };
     active = null;
     const rate = summary.total ? Math.round(summary.correct / summary.total * 100) : 0;
-    setView(`${pageBarHTML(title, '本轮成绩')}
+    setView(`${pageBarHTML('训练场', '本轮成绩')}
       <div class="summary-wrap"><div class="summary-card">
         <div class="summary-head"><span class="badge green">本轮完成</span><span class="badge dark">${CAT_LABEL[summary.category] || '全部'}</span></div>
-        <h1 class="summary-title">${origin === 'drill' ? '这一组刷完了' : '这一组练完了'}</h1>
+        <h1 class="summary-title">这一组练完了</h1>
         <p class="summary-sub">${diffShort(difficulty)} · 无时间压力</p>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">完全正确</span></div>
           <div class="metric"><span class="value">${rate}%</span><span class="label">正确率</span></div>
-          <div class="metric"><span class="value">${fmt(validWrongQuestionIds().length)}</span><span class="label">错题本现有题数</span></div>
+          ${recordsEnabled()
+            ? `<div class="metric"><span class="value">${fmt(validWrongQuestionIds().length)}</span><span class="label">错题本现有题数</span></div>`
+            : '<div class="metric"><span class="value">—</span><span class="label">错题本 · 登录后</span></div>'}
         </div>
         <div class="summary-actions">
           <button class="btn primary" id="btnTrainAgain" type="button">再练一组</button>
-          <button class="btn" id="btnTrainWrong" type="button" ${validWrongQuestionIds().length ? '' : 'disabled'}>只练错题</button>
-          <span class="left"></span>
-          <button class="btn soft" id="btnTrainHome" type="button">返回主页</button>
+          ${recordsEnabled() ? `<button class="btn" id="btnTrainWrong" type="button" ${validWrongQuestionIds().length ? '' : 'disabled'}>只练错题</button>` : ''}
         </div>
       </div></div>`);
     bindPageBack();
-    const home = $('#btnTrainHome'); if (home) home.addEventListener('click', goHome);
-    const again = $('#btnTrainAgain'); if (again) again.addEventListener('click', origin === 'drill' ? showDrillSetup : showTrainingSetup);
+    const again = $('#btnTrainAgain'); if (again) again.addEventListener('click', showTrainingSetup);
     const wrong = $('#btnTrainWrong');
     if (wrong) wrong.addEventListener('click', () => {
       const qs = buildTrainingQuestions('wrong', 30);
       if (qs.length) startTraining(qs, 'wrong');
       else showTrainingSetup();
-    });
-  }
-
-  // ------------------------------------------------------------
-  // knowledge drill mode
-  // ------------------------------------------------------------
-  function loadDrillPrefs() {
-    const p = loadJson(K.drillPrefs, {});
-    const scope = ['knowledge', 'mixed'].includes(p.scope) ? p.scope : 'knowledge';
-    const count = [10, 20, 30, 50].includes(Number(p.count)) ? Number(p.count) : 20;
-    return { scope, count };
-  }
-  function saveDrillPrefs(prefs) { saveJson(K.drillPrefs, prefs); }
-
-  function showDrillSetup() {
-    if (!knowledgeMode) { showHome(); return; }
-    const prefs = loadDrillPrefs();
-    const counts = trainingCategoryCounts();
-    if (prefs.scope === 'knowledge' && counts.knowledge === 0 && counts.all > 0) {
-      prefs.scope = 'mixed';
-      saveDrillPrefs(prefs);
-    }
-    const scopes = [
-      { key: 'knowledge', title: '知识题专项', sub: '只出 CESO 风格的地球科学知识题，适合连续刷题。', count: fmt(counts.knowledge) + ' 道' },
-      { key: 'mixed', title: '图文混合', sub: '知识题和带图识别题随机混合，练得更全面。', count: fmt(counts.all) + ' 个题源' },
-    ];
-    const topics = Array.isArray(BANK.knowledgeTopics) ? BANK.knowledgeTopics : [];
-    const html = `${pageBarHTML('地科刷题', '知识题模式 · 无时间压力')}
-      <div class="setup-card">
-        <h1 class="setup-title">地科刷题</h1>
-        <p class="setup-sub">把知识题拆成一组一组慢慢刷。每题提交后立刻看到正确答案和解析；答错的题会进入错题本。</p>
-        <div class="difficulty-panel" style="margin-bottom:18px">
-          <div><span class="diff-label">图像题难度</span><span class="hint">混合模式里的识别题按这里设置出题</span></div>
-          ${difficultySegHTML()}
-        </div>
-        <div class="section-label">刷题方式</div>
-        <div class="choice-grid">
-          ${scopes.map((c) => `
-            <button class="choice ${prefs.scope === c.key ? 'active' : ''}" type="button" data-scope="${c.key}" ${c.key === 'knowledge' && counts.knowledge === 0 ? 'disabled' : ''}>
-              <span class="choice-count">${c.count}</span>
-              <span class="choice-title">${c.title}</span>
-              <span class="choice-sub">${c.sub}</span>
-            </button>
-          `).join('')}
-        </div>
-        <div class="section-label">每组题量</div>
-        <div class="choice-row">
-          ${[10, 20, 30, 50].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
-        </div>
-        ${topics.length ? `<div class="rule-card"><b>知识题覆盖：</b>${topics.map(esc).join(' · ')}</div>` : ''}
-        <div class="intro-actions">
-          <button class="btn primary big" id="btnDrillStart" type="button">开始刷题</button>
-          <button class="btn soft" id="btnDrillHome" type="button">返回主页</button>
-        </div>
-      </div>`;
-    setView(html);
-    bindPageBack();
-    bindDifficultySeg(app, showDrillSetup);
-    $$('[data-scope]', app).forEach((btn) => btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      prefs.scope = btn.getAttribute('data-scope');
-      saveDrillPrefs(prefs);
-      showDrillSetup();
-    }));
-    $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
-      prefs.count = Number(btn.getAttribute('data-count'));
-      saveDrillPrefs(prefs);
-      showDrillSetup();
-    }));
-    const home = $('#btnDrillHome'); if (home) home.addEventListener('click', goHome);
-    const startBtn = $('#btnDrillStart');
-    if (startBtn) startBtn.addEventListener('click', () => {
-      const qs = prefs.scope === 'knowledge'
-        ? buildTrainingQuestions('knowledge', prefs.count)
-        : buildTrainingQuestions('all', prefs.count);
-      if (!qs.length) {
-        startBtn.textContent = '这个模式暂时没有题目';
-        startBtn.disabled = true;
-        return;
-      }
-      startTraining(qs, prefs.scope === 'knowledge' ? 'knowledge' : 'drill', { title: '地科刷题', origin: 'drill' });
     });
   }
 
@@ -1798,6 +1634,7 @@
   }
 
   function loadTowerSave() {
+    if (!recordsEnabled()) return null;
     const raw = loadJson(K.towerSave, null);
     if (!raw || typeof raw !== 'object') return null;
     if (raw.bankVersion !== BANK.version) { LS.removeItem(K.towerSave); return null; }
@@ -1807,7 +1644,7 @@
     return raw;
   }
   function saveTowerState() {
-    if (!active || active.mode !== 'tower') return;
+    if (!active || active.mode !== 'tower' || !recordsEnabled()) return;
     saveJson(K.towerSave, {
       bankVersion: BANK.version,
       plan: active.plan,
@@ -1819,38 +1656,26 @@
       totalScore: active.totalScore,
       perfectCount: active.perfectCount,
     });
+    scheduleCloudSave();
   }
 
   function showTowerIntro() {
     const save = loadTowerSave();
-    const best = Number(towerBest.bestFloor) || 0;
-    const html = `${pageBarHTML('无限爬塔', '固定困难 · 分类树')}
+    const html = `${pageBarHTML('无限挑战')}
       <div class="intro-wrap"><div class="intro-card">
-        <div class="intro-kicker">
-          <span class="badge dark">固定困难</span>
-          <span class="badge red">生命 1500</span>
-          ${best ? `<span class="badge gold">本地最高 ${fmt(best)} 层</span>` : ''}
-        </div>
-        <h1 class="intro-title">无限爬塔</h1>
-        <p class="intro-text">每一层一道题。答得越高，伤害越小；生命归零，挑战结束。</p>
-        <ul class="rules-list">
-          <li>目标分从 250 随层数升到 650；得分低于目标时，差值变成伤害。</li>
-          <li>识别题使用分类树逐级选择；答到同一分支也能拿部分分。</li>
-          <li>25 秒内满分，60 秒后时间系数 0.5。完全答对会降低后续伤害系数。</li>
-          <li>每通过 5 层，在「回复生命 / 岩石护盾 / 提升生命上限」中选一项。</li>
-          <li>回到主页会自动保存进度，下次可以继续。</li>
-        </ul>
+        <h1 class="intro-title">无限挑战</h1>
+        <p class="intro-text">每层一题，答错掉血；每 5 层选一次奖励。</p>
         ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}。</div>` : ''}
         <div class="intro-actions">
           ${save ? `<button class="btn primary big" id="btnTowerContinue" type="button">继续上次挑战</button>
             <button class="btn soft" id="btnTowerNew" type="button">重新开始</button>` : `<button class="btn primary big" id="btnTowerStart" type="button">开始挑战</button>`}
-          <button class="btn" id="btnTowerRank" type="button">查看爬塔榜</button>
-          <button class="btn soft" id="btnTowerHome" type="button">返回主页</button>
+          <button class="btn" id="btnTowerRules" type="button">规则</button>
+          <button class="btn" id="btnTowerRank" type="button">挑战榜</button>
         </div>
       </div></div>`;
     setView(html);
     bindPageBack();
-    const home = $('#btnTowerHome'); if (home) home.addEventListener('click', goHome);
+    const rules = $('#btnTowerRules'); if (rules) rules.addEventListener('click', openTowerRulesModal);
     const rank = $('#btnTowerRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
     const cont = $('#btnTowerContinue'); if (cont) cont.addEventListener('click', continueTower);
     const start = $('#btnTowerStart'); if (start) start.addEventListener('click', () => startTower());
@@ -1908,7 +1733,7 @@
     if (!q) { finishTower('ended'); return; }
     const target = towerTarget(g.floor);
     renderSoloQuestion({
-      title: '无限爬塔',
+      title: '无限挑战',
       subtitle: `第 ${fmt(g.floor)} 层 · 目标 ${fmt(target)} 分 · 困难版`,
       difficulty: 'hard',
       question: q,
@@ -2007,11 +1832,16 @@
     const floor = g.floor;
     const totalScore = g.totalScore;
     const perfectCount = g.perfectCount;
-    if (floor > (Number(towerBest.bestFloor) || 0)) {
-      towerBest = { bestFloor: floor, at: Date.now() };
-      saveJson(K.towerBest, towerBest);
+    if (recordsEnabled()) {
+      if (floor > (Number(towerBest.bestFloor) || 0)) {
+        towerBest = { bestFloor: floor, at: Date.now() };
+        saveJson(K.towerBest, towerBest);
+      }
+      LS.removeItem(K.towerSave);
+      scheduleCloudSave();
+    } else {
+      LS.removeItem(K.towerSave);
     }
-    LS.removeItem(K.towerSave);
     active = null;
     showTowerSummary({ reason, floor, totalScore, perfectCount });
   }
@@ -2021,7 +1851,7 @@
     const title = info.reason === 'dead'
       ? `在第 ${fmt(info.floor)} 层停住了`
       : info.reason === 'clear' ? '登顶了' : '挑战结束';
-    setView(`${pageBarHTML('无限爬塔', '结算')}
+    setView(`${pageBarHTML('无限挑战', '结算')}
       <div class="summary-wrap"><div class="summary-card">
         <div class="summary-head"><span class="badge ${info.reason === 'dead' ? 'red' : 'green'}">挑战结束</span><span class="badge dark">固定困难</span></div>
         <h1 class="summary-title">${esc(title)}</h1>
@@ -2031,19 +1861,16 @@
           <div class="metric"><span class="value">${fmt(info.perfectCount)}</span><span class="label">满分命中</span></div>
           <div class="metric"><span class="value">${fmt(info.totalScore)}</span><span class="label">累计得分</span></div>
         </div>
-        <div class="rule-card">本地最高：<b>第 ${fmt(best)} 层</b>。${info.reason === 'dead' ? '下一次，先稳住血量再往上走。' : ''}</div>
-        <div class="summary-block"><h3>登记到爬塔榜</h3><div id="towerSubmitArea"></div></div>
+        <div class="rule-card">${recordsEnabled() ? `本地最高：<b>第 ${fmt(best)} 层</b>。${info.reason === 'dead' ? '下一次，先稳住血量再往上走。' : ''}` : '登录后可保存最高层数与挑战记录。'}</div>
+        <div class="summary-block"><h3>登记到挑战榜</h3><div id="towerSubmitArea"></div></div>
         <div class="summary-block">
           <div class="summary-actions">
-            <button class="btn" id="btnTowerAgain" type="button">再来一次</button>
-            <button class="btn" id="btnTowerRank2" type="button">查看爬塔榜</button>
-            <span class="left"></span>
-            <button class="btn primary" id="btnTowerHome2" type="button">返回主页</button>
+            <button class="btn primary" id="btnTowerAgain" type="button">再来一次</button>
+            <button class="btn" id="btnTowerRank2" type="button">挑战榜</button>
           </div>
         </div>
       </div></div>`);
     bindPageBack();
-    const home = $('#btnTowerHome2'); if (home) home.addEventListener('click', goHome);
     const again = $('#btnTowerAgain'); if (again) again.addEventListener('click', startTower);
     const rank = $('#btnTowerRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower'));
     const area = $('#towerSubmitArea');
@@ -2054,36 +1881,21 @@
   // duo (same screen)
   // ------------------------------------------------------------
   function showDuoIntro() {
-    const html = `${pageBarHTML('双人同屏', '同一块屏幕上的 6 题对决')}
+    const html = `${pageBarHTML('双人同屏')}
       <div class="intro-wrap"><div class="intro-card">
-        <div class="intro-kicker">
-          <span class="badge dark">双人 · 6 题</span>
-          <span class="badge red">生命 1500</span>
-          <span class="badge blue">${esc(diffLabel())}</span>
-        </div>
         <h1 class="intro-title">双人同屏</h1>
-        <p class="intro-text">两个人轮流在同一块屏幕上作答：各自有答题面板、各自有血条。适合课堂投屏或朋友并排玩。</p>
-        <ul class="rules-list">
-          <li>共 6 题，双方同时作答同一题；每回合按得分高低造成伤害。</li>
-          <li>第 4 回合起，伤害倍率每回合增加 0.5。</li>
-          <li>生命先归零的一方输；6 题结束未分胜负，则生命高者胜。</li>
-          <li>${difficulty === 'simple' ? '简单版：识别题为 10 选 1，时间上限 45 秒。' : '困难版：识别题使用分类树，时间上限 120 秒。'}</li>
-          <li>键盘也能对战：玩家 1 用 W/A/S/D 选择、空格确认；玩家 2 用方向键选择、Enter 确认。多选标签用左右键勾选。</li>
-          <li>每题答完后展示正确答案和解析；不记入个人错题本。</li>
-        </ul>
+        <p class="intro-text">两边同时作答，分数差变成伤害，生命先归零者输。</p>
         <div class="difficulty-panel" style="margin:8px 0 16px">
-          <div><span class="diff-label">本局难度</span><span class="hint">可在开始前切换</span></div>
+          <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
         </div>
         <div class="intro-actions">
           <button class="btn primary big" id="btnDuoStart" type="button">开始对战</button>
-          <button class="btn soft" id="btnDuoHome" type="button">返回主页</button>
         </div>
       </div></div>`;
     setView(html);
     bindPageBack();
     bindDifficultySeg(app, showDuoIntro);
-    const home = $('#btnDuoHome'); if (home) home.addEventListener('click', goHome);
     const start = $('#btnDuoStart'); if (start) start.addEventListener('click', startDuo);
   }
 
@@ -2123,7 +1935,7 @@
     const media = questionMedia(q);
     const hasMedia = !!media;
     const stageCard = hasMedia
-      ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"><div class="stage-credit">图片来自开放授权素材或用户授权相册 · 答题后显示作者</div></div>`
+      ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="待识别的图片" draggable="false"></div>`
       : '';
     const hpPanel = (i) => {
       const ratio = g.hp[i] / 1500;
@@ -2153,7 +1965,7 @@
     </div>`;
     const token = setView(html);
     const back = $('#gameBack');
-    if (back) back.addEventListener('click', goHome);
+    if (back) back.addEventListener('click', goBackFromGame);
     g.startedAt = 0;
     g.submitted = [null, null];
     g._zones = [];
@@ -2315,95 +2127,396 @@
         <div class="summary-actions">
           <button class="btn primary" id="btnDuoAgain" type="button">再来一局</button>
           <button class="btn" id="btnDuoChange" type="button">切换难度</button>
-          <span class="left"></span>
-          <button class="btn soft" id="btnDuoHome2" type="button">返回主页</button>
         </div>
       </div></div>`);
     bindPageBack();
-    const home = $('#btnDuoHome2'); if (home) home.addEventListener('click', goHome);
     const again = $('#btnDuoAgain'); if (again) again.addEventListener('click', startDuo);
     const change = $('#btnDuoChange'); if (change) change.addEventListener('click', showDuoIntro);
   }
 
   // ------------------------------------------------------------
-  // cloud leaderboard (Supabase RPC)
+  // account, cloud records and leaderboards (Supabase)
   // ------------------------------------------------------------
-  function cleanNickname(name) {
-    return String(name == null ? '' : name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
+  function cleanText(v, max) {
+    return String(v == null ? '' : v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, max);
   }
   function cloudReady() {
     const url = String(CONFIG.SUPABASE_URL || '');
     const key = String(CONFIG.SUPABASE_ANON_KEY || '');
     return !!(url && key && !url.includes('PASTE') && !key.includes('PASTE'));
   }
-  async function rpc(name, args) {
-    if (!cloudReady()) throw new Error('排行榜服务未配置');
-    const controller = new AbortController();
-    const to = setTimeout(() => controller.abort(), 12000);
+  function onlineAuthAvailable() { return !IS_OFFLINE_BUILD && cloudReady(); }
+  function recordsEnabled() { return !onlineAuthAvailable() || !!authUser; }
+
+  function saveAuthUser() {
+    if (authUser) saveJson(K.authUser, authUser);
+    else LS.removeItem(K.authUser);
+  }
+  function clearAuthUser() {
+    authUser = null;
+    LS.removeItem(K.authUser);
+    authRefreshPromise = null;
+  }
+  function authHeaders(useAuth) {
+    const key = String(CONFIG.SUPABASE_ANON_KEY);
+    const token = useAuth && authUser && authUser.jwt ? authUser.jwt : key;
+    return { apikey: key, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  }
+
+  function jwtExpMs(token) {
     try {
-      const res = await fetch(String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + '/rest/v1/rpc/' + name, {
+      const part = String(token || '').split('.')[1];
+      if (!part) return 0;
+      const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+      return (json.exp || 0) * 1000;
+    } catch (e) { return 0; }
+  }
+
+  async function refreshAuthSession(force) {
+    if (!authUser || !authUser.refresh) return false;
+    const exp = jwtExpMs(authUser.jwt);
+    if (!force && exp && exp > Date.now() + 120000) return true;
+    if (authRefreshPromise) return authRefreshPromise;
+    authRefreshPromise = (async () => {
+      let res;
+      try {
+        res = await fetch(String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + '/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST',
+          headers: { apikey: String(CONFIG.SUPABASE_ANON_KEY), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: authUser.refresh }),
+        });
+      } catch (e) {
+        throw new Error('连不上服务器，检查网络后再试');
+      }
+      if (res.status === 400 || res.status === 401) { clearAuthUser(); return false; }
+      if (!res.ok) throw new Error('登录续期失败（' + res.status + '）');
+      const j = await res.json().catch(() => ({}));
+      if (!j.access_token) { clearAuthUser(); return false; }
+      authUser.jwt = j.access_token;
+      authUser.refresh = j.refresh_token || authUser.refresh;
+      saveAuthUser();
+      return true;
+    })();
+    try { return await authRefreshPromise; } finally { authRefreshPromise = null; }
+  }
+
+  async function authPost(path, body, timeout) {
+    const controller = new AbortController();
+    const to = setTimeout(() => controller.abort(), timeout || 20000);
+    try {
+      return await fetch(String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + path, {
         method: 'POST',
-        headers: {
-          apikey: String(CONFIG.SUPABASE_ANON_KEY),
-          Authorization: 'Bearer ' + String(CONFIG.SUPABASE_ANON_KEY),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(args || {}),
+        headers: { apikey: String(CONFIG.SUPABASE_ANON_KEY), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
-      const text = await res.text();
-      if (!res.ok) {
-        let detail = text;
-        try {
-          const j = JSON.parse(text);
-          detail = j.message || j.hint || text;
-        } catch (e) { /* keep raw */ }
-        throw new Error(String(detail || ('HTTP ' + res.status)).slice(0, 240));
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('网络超时，稍后再试');
+      throw new Error('连不上服务器，检查网络后再试');
+    } finally { clearTimeout(to); }
+  }
+
+  async function rpc(name, args, opts) {
+    if (!cloudReady()) throw new Error('登录服务未配置');
+    const useAuth = !opts || opts.useAuth !== false;
+    const url = String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + '/rest/v1/rpc/' + name;
+    const send = async () => {
+      const controller = new AbortController();
+      const to = setTimeout(() => controller.abort(), 15000);
+      try {
+        return await fetch(url, {
+          method: 'POST',
+          headers: authHeaders(useAuth),
+          body: JSON.stringify(args || {}),
+          signal: controller.signal,
+        });
+      } finally { clearTimeout(to); }
+    };
+    let res;
+    try {
+      res = await send();
+      if (res.status === 401 && useAuth && authUser && authUser.refresh) {
+        const ok = await refreshAuthSession(true);
+        if (ok) res = await send();
       }
-      try { return text ? JSON.parse(text) : null; } catch (e) { return null; }
-    } finally {
-      clearTimeout(to);
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('网络超时，稍后再试');
+      throw new Error('连不上服务器，检查网络后再试');
     }
+    const text = await res.text();
+    if (!res.ok) {
+      let detail = text;
+      try {
+        const j = JSON.parse(text);
+        detail = j.message || j.hint || text;
+        if (/permission denied/i.test(String(detail))) detail = '请先登录';
+      } catch (e) { /* keep raw */ }
+      throw new Error(String(detail || ('HTTP ' + res.status)).slice(0, 240));
+    }
+    try { return text ? JSON.parse(text) : null; } catch (e) { return null; }
+  }
+
+  async function fetchProfileNickname(id, fallback) {
+    try {
+      const r = await fetch(String(CONFIG.SUPABASE_URL).replace(/\/+$/, '') + '/rest/v1/profiles?select=nickname&id=eq.' + encodeURIComponent(id) + '&limit=1', {
+        headers: authHeaders(false),
+      });
+      if (r.ok) {
+        const rows = await r.json();
+        if (rows && rows[0] && rows[0].nickname) return cleanText(rows[0].nickname, 24);
+      }
+    } catch (e) { /* fall back to metadata */ }
+    return fallback;
+  }
+
+  async function applyAuthSession(j) {
+    const user = j.user || {};
+    let nickname = cleanText(user.user_metadata && user.user_metadata.nickname, 24);
+    nickname = await fetchProfileNickname(user.id, nickname);
+    authUser = {
+      jwt: j.access_token,
+      refresh: j.refresh_token || '',
+      id: user.id || '',
+      email: user.email || '',
+      nickname: nickname || '玩家',
+    };
+    saveAuthUser();
+  }
+
+  async function loginAccount(account, password) {
+    if (!onlineAuthAvailable()) throw new Error('当前版本不支持登录');
+    const acc = cleanText(account, 64);
+    if (!acc) throw new Error('先填账号');
+    if (!password) throw new Error('先填密码');
+    let email = acc.includes('@') ? acc.toLowerCase() : '';
+    if (!email) {
+      let resolved = null;
+      try {
+        resolved = await rpc('login_email_for', { p_nickname: acc, p_password: password }, { useAuth: false });
+      } catch (e) {
+        throw new Error('登录检查失败：' + (e && e.message ? e.message : '网络错误'));
+      }
+      if (!resolved) throw new Error('账号或密码不对，再试一次');
+      email = String(resolved);
+    }
+    const r = await authPost('/auth/v1/token?grant_type=password', { email, password });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 400) throw new Error('账号或密码不对，再试一次');
+      if (r.status === 429) throw new Error('尝试次数太多了，稍后再试');
+      throw new Error(j.msg || j.error_description || '登录失败，稍后再试');
+    }
+    await applyAuthSession(j);
+  }
+
+  async function registerAccount(nickname, email, password, invite) {
+    if (!onlineAuthAvailable()) throw new Error('当前版本不支持注册');
+    const r = await rpc('register_user', {
+      p_nickname: nickname,
+      p_email: email,
+      p_password: password,
+      p_invite: invite,
+    }, { useAuth: false });
+    if (r && r.error) throw new Error(r.error);
+    await loginAccount(nickname, password);
+  }
+
+  async function inviteRequired() {
+    try { return !!(await rpc('invite_required', {}, { useAuth: false })); }
+    catch (e) { return false; }
+  }
+
+  let authOnDone = null;
+  function requireLogin(onDone) {
+    if (!onlineAuthAvailable()) return false;
+    if (authUser) { if (onDone) onDone(); return true; }
+    openAuth('login', onDone);
+    return false;
+  }
+
+  function openAuth(mode, onDone, seed) {
+    if (!onlineAuthAvailable()) return;
+    const isReg = mode === 'register';
+    authOnDone = onDone || null;
+    const s = seed || {};
+    openModal(`<div class="modal-card auth-card">
+      <div class="modal-top"><h2 class="auth-title">${isReg ? '注册' : '登录'}</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <p class="auth-lead">和 LuDao 共用账号；登录后保存错题本、记录和排行榜。</p>
+      <form id="authForm" class="auth-form" autocomplete="off" novalidate>
+        <label class="field"><span>${isReg ? '昵称' : '账号（昵称或邮箱）'}</span><input name="account" maxlength="${isReg ? 24 : 64}" value="${esc(s.account || '')}" placeholder="${isReg ? '1–24 个字符' : '昵称，或注册时的邮箱'}" required></label>
+        <label class="field" id="authEmailRow" ${isReg ? '' : 'hidden'}><span>邮箱（注册必填）</span><input type="email" name="email" maxlength="128" value="${esc(s.email || '')}" placeholder="example@qq.com" novalidate></label>
+        <label class="field" id="authInviteRow" hidden><span>邀请码</span><input name="invite" maxlength="40" placeholder="找社团管理员要"></label>
+        <label class="field"><span>密码${isReg ? '（至少 8 位）' : ''}</span><input type="password" name="password" maxlength="72" placeholder="${isReg ? '至少 8 位' : '密码'}" required></label>
+        <label class="field" id="authPassword2Row" ${isReg ? '' : 'hidden'}><span>确认密码</span><input type="password" name="password2" maxlength="72" placeholder="再输一遍"></label>
+        <div class="status-line" id="authHint"></div>
+        <div class="auth-actions">
+          <button class="btn" type="button" id="authSwitch">${isReg ? '已有账号？去登录' : '没有账号？去注册'}</button>
+          <button class="btn primary" type="submit" id="authSubmit">${isReg ? '注册' : '登录'}</button>
+        </div>
+      </form>
+    </div>`, { dismissible: true });
+    if (isReg) {
+      inviteRequired().then((need) => {
+        const row = $('#authInviteRow');
+        if (row && isReg) row.hidden = !need;
+      });
+    }
+    const form = $('#authForm');
+    const hint = (msg) => {
+      const el = $('#authHint');
+      if (el) { el.className = 'status-line' + (msg ? ' err' : ''); el.textContent = msg || ''; }
+    };
+    const switchBtn = $('#authSwitch');
+    if (switchBtn) switchBtn.addEventListener('click', () => {
+      openAuth(isReg ? 'login' : 'register', authOnDone, {
+        account: form && form.elements.account ? form.elements.account.value : '',
+        email: form && form.elements.email ? form.elements.email.value : '',
+      });
+    });
+    if (form) form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (authBusy) return;
+      const account = cleanText(form.elements.account.value, 64);
+      const password = form.elements.password.value || '';
+      const email = cleanText(form.elements.email ? form.elements.email.value : '', 128);
+      const invite = cleanText(form.elements.invite ? form.elements.invite.value : '', 40);
+      if (!account) return hint(isReg ? '先填昵称' : '先填账号');
+      if (password.length < 8) return hint('密码太短了，至少 8 位');
+      if (isReg) {
+        if (!email) return hint('请填一个邮箱');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return hint('邮箱格式好像不太对，再检查一下？');
+        if (form.elements.password2.value !== password) return hint('两次输入的密码不一样，再对一遍');
+      }
+      const submit = $('#authSubmit');
+      authBusy = true;
+      if (submit) { submit.disabled = true; submit.textContent = '稍等…'; }
+      hint('');
+      try {
+        if (isReg) await registerAccount(account, email, password, invite);
+        else await loginAccount(account, password);
+        try { await syncCloudState(); }
+        catch (syncErr) { console.warn('cloud sync failed:', syncErr); }
+        closeModal();
+        if (authOnDone) authOnDone(); else showHome();
+      } catch (err) {
+        hint((err && err.message) || '登录失败，稍后再试');
+      } finally {
+        authBusy = false;
+        const btn = $('#authSubmit');
+        if (btn) { btn.disabled = false; btn.textContent = isReg ? '注册' : '登录'; }
+      }
+    });
+  }
+
+  function cloudStateSnapshot() {
+    return {
+      v: 1,
+      stats,
+      wrongBook,
+      dailyRecords,
+      towerBest,
+      towerSave: loadJson(K.towerSave, null),
+    };
+  }
+
+  function applyCloudState(data) {
+    if (!data || typeof data !== 'object') return false;
+    if (data.stats) stats = normalizeStats(data.stats);
+    if (Array.isArray(data.wrongBook)) {
+      const seen = new Set();
+      wrongBook = data.wrongBook.filter((id) => {
+        if (typeof id !== 'string' || !questionsById.has(id) || seen.has(id)) return false;
+        seen.add(id); return true;
+      }).slice(0, 300);
+    }
+    if (data.dailyRecords && typeof data.dailyRecords === 'object') dailyRecords = data.dailyRecords;
+    if (data.towerBest && typeof data.towerBest === 'object') {
+      towerBest = { bestFloor: Number(data.towerBest.bestFloor) || 0, at: data.towerBest.at || 0 };
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'towerSave')) {
+      if (data.towerSave && typeof data.towerSave === 'object') saveJson(K.towerSave, data.towerSave);
+      else LS.removeItem(K.towerSave);
+    }
+    saveStats();
+    saveJson(K.wrong, wrongBook);
+    saveJson(K.daily, dailyRecords);
+    saveJson(K.towerBest, towerBest);
+    loadTowerSave();
+    return true;
+  }
+
+  async function syncCloudState() {
+    if (!onlineAuthAvailable() || !authUser) return false;
+    const remote = await rpc('rg_load_state', {});
+    if (remote && typeof remote === 'object') {
+      applyCloudState(remote);
+      return true;
+    }
+    await flushCloudSave();
+    return true;
+  }
+
+  function scheduleCloudSave() {
+    if (!onlineAuthAvailable() || !authUser) return;
+    if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = setTimeout(() => {
+      cloudSaveTimer = null;
+      flushCloudSave().catch((err) => console.warn('cloud save failed:', err));
+    }, 700);
+  }
+
+  async function flushCloudSave() {
+    if (!onlineAuthAvailable() || !authUser) return false;
+    if (cloudSaveTimer) { clearTimeout(cloudSaveTimer); cloudSaveTimer = null; }
+    cloudSavePromise = cloudSavePromise.catch(() => {}).then(() => rpc('rg_save_state', { p_data: cloudStateSnapshot() }));
+    await cloudSavePromise;
+    return true;
+  }
+
+  async function logoutAccount() {
+    if (!authUser) return;
+    try { await flushCloudSave(); } catch (e) { console.warn('cloud save before logout failed:', e); }
+    clearAuthUser();
+    stats = normalizeStats(null);
+    wrongBook = [];
+    dailyRecords = {};
+    towerBest = { bestFloor: 0 };
+    saveStats();
+    saveJson(K.wrong, wrongBook);
+    saveJson(K.daily, dailyRecords);
+    saveJson(K.towerBest, towerBest);
+    LS.removeItem(K.towerSave);
+    closeModal();
+    showHome();
   }
 
   function mountDailySubmitForm(container, record) {
-    if (!cloudReady()) {
-      container.innerHTML = '<div class="nick-hint">排行榜服务未配置，本地成绩已保存。</div>';
+    if (!onlineAuthAvailable()) {
+      container.innerHTML = '<div class="nick-hint">排行榜只支持联网登录版。</div>';
+      return;
+    }
+    if (!authUser) {
+      container.innerHTML = '<button class="btn primary" id="dailyLoginToSubmit" type="button">登录后登记到每日榜</button><div class="status-line" id="dailySubmitStatus"></div>';
+      const btn = $('#dailyLoginToSubmit', container);
+      if (btn) btn.addEventListener('click', () => openAuth('login', () => mountDailySubmitForm(container, record)));
       return;
     }
     if (record.submitted) {
       container.innerHTML = '<div class="status-line ok">已登记到每日排行榜。</div>';
       return;
     }
-    container.innerHTML = `<form class="nick-row" id="dailyNickForm" autocomplete="off">
-      <input class="nick-input" id="dailyNickInput" maxlength="16" placeholder="起个昵称上每日榜" value="${esc(nickname)}">
-      <button class="btn primary" type="submit">登记到排行榜</button>
-    </form>
-    <div class="nick-hint">同一昵称同一天只记录第一次成绩。昵称会公开展示。</div>
-    <div class="status-line" id="dailySubmitStatus"></div>`;
-    const form = $('#dailyNickForm', container);
-    const input = $('#dailyNickInput', container);
+    container.innerHTML = `<button class="btn primary" id="dailySubmitBtn" type="button">登记到每日榜</button>
+      <div class="status-line" id="dailySubmitStatus"></div>`;
+    const btn = $('#dailySubmitBtn', container);
     const status = $('#dailySubmitStatus', container);
-    const btn = form.querySelector('button[type="submit"]');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const name = cleanNickname(input.value);
-      if (!name) {
-        status.className = 'status-line err';
-        status.textContent = '请输入昵称（1–16 个字符）。';
-        return;
-      }
-      nickname = name;
-      saveJson(K.nickname, nickname);
+    if (btn) btn.addEventListener('click', async () => {
       btn.disabled = true;
-      input.disabled = true;
       status.className = 'status-line';
       status.textContent = '正在登记…';
       try {
         const res = await rpc('rg_submit_daily', {
           p_day: record.date,
           p_difficulty: 'hard',
-          p_nickname: name,
           p_score: Math.round(record.score),
           p_correct: Math.round(record.correct),
           p_total: Math.round(record.total),
@@ -2411,15 +2524,15 @@
         });
         record.submitted = true;
         saveJson(K.daily, dailyRecords);
+        scheduleCloudSave();
         status.className = 'status-line ok';
         if (res && res.is_new === false) {
-          status.textContent = '这个昵称今天已经登记过，榜上成绩是 ' + fmt(res.score) + ' 分。';
+          status.textContent = '今天已经登记过了，榜上成绩是 ' + fmt(res.score) + ' 分。';
         } else {
-          status.textContent = '已登记！昵称：' + name + ' · ' + fmt(record.score) + ' 分';
+          status.textContent = '已登记到每日榜：' + fmt(record.score) + ' 分。';
         }
       } catch (err) {
         btn.disabled = false;
-        input.disabled = false;
         status.className = 'status-line err';
         status.textContent = '登记失败：' + (err && err.message ? err.message : '网络错误');
         console.warn('daily submit failed:', err);
@@ -2428,52 +2541,40 @@
   }
 
   function mountTowerSubmitForm(container, info) {
-    if (!cloudReady()) {
-      container.innerHTML = '<div class="nick-hint">排行榜服务未配置，本地最高层数已保存。</div>';
+    if (!onlineAuthAvailable()) {
+      container.innerHTML = '<div class="nick-hint">排行榜只支持联网登录版。</div>';
       return;
     }
-    container.innerHTML = `<form class="nick-row" id="towerNickForm" autocomplete="off">
-      <input class="nick-input" id="towerNickInput" maxlength="16" placeholder="起个昵称上爬塔榜" value="${esc(nickname)}">
-      <button class="btn primary" type="submit">登记到排行榜</button>
-    </form>
-    <div class="nick-hint">爬塔榜只保留每个昵称的最高层数。</div>
-    <div class="status-line" id="towerSubmitStatus"></div>`;
-    const form = $('#towerNickForm', container);
-    const input = $('#towerNickInput', container);
+    if (!authUser) {
+      container.innerHTML = '<button class="btn primary" id="towerLoginToSubmit" type="button">登录后登记到挑战榜</button><div class="status-line" id="towerSubmitStatus"></div>';
+      const btn = $('#towerLoginToSubmit', container);
+      if (btn) btn.addEventListener('click', () => openAuth('login', () => mountTowerSubmitForm(container, info)));
+      return;
+    }
+    container.innerHTML = `<button class="btn primary" id="towerSubmitBtn" type="button">登记到挑战榜</button>
+      <div class="status-line" id="towerSubmitStatus"></div>`;
+    const btn = $('#towerSubmitBtn', container);
     const status = $('#towerSubmitStatus', container);
-    const btn = form.querySelector('button[type="submit"]');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const name = cleanNickname(input.value);
-      if (!name) {
-        status.className = 'status-line err';
-        status.textContent = '请输入昵称（1–16 个字符）。';
-        return;
-      }
-      nickname = name;
-      saveJson(K.nickname, nickname);
+    if (btn) btn.addEventListener('click', async () => {
       btn.disabled = true;
-      input.disabled = true;
       status.className = 'status-line';
       status.textContent = '正在登记…';
       try {
         const res = await rpc('rg_submit_tower', {
-          p_nickname: name,
           p_difficulty: 'hard',
           p_floor: Math.round(info.floor),
           p_score: Math.round(info.score || 0),
         });
         status.className = 'status-line ok';
         if (res && res.floor > info.floor) {
-          status.textContent = '已登记；服务器上这个昵称的最高成绩是第 ' + fmt(res.floor) + ' 层。';
+          status.textContent = '已登记；你目前的最高成绩是第 ' + fmt(res.floor) + ' 层。';
         } else if (res && res.is_new === false) {
-          status.textContent = '已登记；这个昵称的最高成绩仍是第 ' + fmt(res.floor) + ' 层。';
+          status.textContent = '已登记；最高成绩仍是第 ' + fmt(res.floor) + ' 层。';
         } else {
-          status.textContent = '已登记！昵称：' + name + ' · 第 ' + fmt(info.floor) + ' 层';
+          status.textContent = '已登记到挑战榜：第 ' + fmt(info.floor) + ' 层。';
         }
       } catch (err) {
         btn.disabled = false;
-        input.disabled = false;
         status.className = 'status-line err';
         status.textContent = '登记失败：' + (err && err.message ? err.message : '网络错误');
         console.warn('tower submit failed:', err);
@@ -2483,17 +2584,30 @@
 
   function showLeaderboard(kind) {
     const isDaily = kind === 'daily';
+    if (!onlineAuthAvailable()) {
+      setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限挑战', '排行榜')}
+        <div class="intro-wrap"><div class="intro-card">
+          <h1 class="intro-title">排行榜</h1>
+          <p class="intro-text">排行榜需要联网并登录后查看。</p>
+        </div></div>`);
+      bindPageBack();
+      return;
+    }
+    if (!authUser) {
+      openAuth('login', () => showLeaderboard(kind));
+      return;
+    }
     const day = todayStr();
-    const title = isDaily ? '每日挑战排行榜' : '无限爬塔排行榜';
+    const title = isDaily ? '每日挑战排行榜' : '无限挑战排行榜';
     const sub = isDaily ? `${dateLabel(day)} · 困难版 · 前 50 名` : '固定困难 · 前 50 名';
-    setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限爬塔', '排行榜')}
+    setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限挑战', '排行榜')}
       <div class="leaderboard-wrap"><div class="leaderboard-card">
         <div class="leader-head">
           <div><h1 class="leader-title">${title}</h1><p class="leader-sub">${esc(sub)}</p></div>
           <div class="leader-actions"><button class="btn small" id="boardRefresh" type="button">刷新</button></div>
         </div>
         <div id="boardBody"><div class="loading">正在读取排行榜…</div></div>
-        <div class="board-note">昵称由玩家自己填写，榜单不验证身份；题目评分在浏览器完成。每日挑战同一昵称只保留当天第一次成绩。</div>
+        <div class="board-note">榜单只统计登录账号；每日挑战同一账号只保留当天第一次成绩。</div>
       </div></div>`);
     bindPageBack();
     const token = navToken;
@@ -2553,6 +2667,10 @@
   // stats modal
   // ------------------------------------------------------------
   function openStatsModal() {
+    if (onlineAuthAvailable() && !authUser) {
+      openAuth('login', openStatsModal);
+      return;
+    }
     const total = Number(stats.total) || 0;
     const correct = Number(stats.correct) || 0;
     const rate = total ? Math.round(correct / total * 100) : 0;
@@ -2564,39 +2682,30 @@
       return `<div class="stat-row"><span class="stat-name">${CAT_LABEL[cat]}</span><div class="stat-bar"><span style="width:${pct}%"></span></div><span class="stat-val">${fmt(c.correct)} / ${fmt(c.total)} · ${pct}%</span></div>`;
     }).join('');
     const wrongCount = validWrongQuestionIds().length;
+    const who = authUser
+      ? `<p class="auth-who">已登录：<b>${esc(authUser.nickname || '玩家')}</b>${authUser.email ? ' · ' + esc(authUser.email) : ''}</p>`
+      : (IS_OFFLINE_BUILD ? '<p class="auth-who">离线版：记录只保存在本机。</p>' : '');
     openModal(`<div class="modal-card wide">
-      <div class="modal-top"><h2 style="margin:0;font-size:27px;font-weight:900">我的记录</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
-      <p class="muted" style="margin:4px 0 10px;font-size:13px">这里只保存本机浏览器里的统计，不需要登录。</p>
+      <div class="modal-top"><h2 class="auth-title">我的记录</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      ${who}
       <div class="metric-grid">
         <div class="metric accent"><span class="value">${fmt(total)}</span><span class="label">累计答题</span></div>
         <div class="metric"><span class="value">${fmt(correct)}</span><span class="label">完全正确</span></div>
         <div class="metric"><span class="value">${rate}%</span><span class="label">正确率</span></div>
       </div>
       <div class="section-label">分项记录</div>
-      ${rows ? `<div class="stat-list">${rows}</div>` : '<div class="empty">还没有答题记录。去训练场或每日挑战做几题吧。</div>'}
-      <div class="rule-card">错题本现有 <b>${fmt(wrongCount)}</b> 道 · 本地爬塔最高 <b>第 ${fmt(Number(towerBest.bestFloor) || 0)} 层</b></div>
-      <form class="summary-block" id="statsNickForm" autocomplete="off">
-        <h3>排行榜昵称</h3>
-        <div class="nick-row"><input class="nick-input" id="statsNickInput" maxlength="16" placeholder="输入昵称" value="${esc(nickname)}"><button class="btn small" type="submit">保存昵称</button></div>
-        <div class="status-line" id="statsNickStatus"></div>
-      </form>
-      <div class="modal-actions"><button class="btn primary" type="button" data-modal-close>关闭</button></div>
+      ${rows ? `<div class="stat-list">${rows}</div>` : '<div class="empty">还没有答题记录。</div>'}
+      <div class="rule-card">错题本现有 <b>${fmt(wrongCount)}</b> 道 · 本地挑战最高 <b>第 ${fmt(Number(towerBest.bestFloor) || 0)} 层</b></div>
+      <div class="modal-actions">
+        ${authUser ? '<button class="btn danger" id="btnLogout" type="button">退出登录</button><span class="left"></span>' : ''}
+        <button class="btn primary" type="button" data-modal-close>关闭</button>
+      </div>
     </div>`, { dismissible: true });
-    const form = $('#statsNickForm', modal);
-    const input = $('#statsNickInput', modal);
-    const status = $('#statsNickStatus', modal);
-    if (form) form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = cleanNickname(input.value);
-      if (!name) {
-        status.className = 'status-line err';
-        status.textContent = '请输入昵称（1–16 个字符）。';
-        return;
-      }
-      nickname = name;
-      saveJson(K.nickname, nickname);
-      status.className = 'status-line ok';
-      status.textContent = '昵称已保存。下次登记榜单时会使用它。';
+    const logout = $('#btnLogout', modal);
+    if (logout) logout.addEventListener('click', async () => {
+      logout.disabled = true;
+      logout.textContent = '正在退出…';
+      await logoutAccount();
     });
   }
 
@@ -2641,16 +2750,32 @@
   // ------------------------------------------------------------
   // boot
   // ------------------------------------------------------------
-  function init() {
-    // safety: drop stale daily records older than 120 days
+  function trimOldDailyRecords() {
+    let changed = false;
     try {
       const keys = Object.keys(dailyRecords);
       if (keys.length > 180) {
         const cutoff = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
-        for (const k of keys) if (k < cutoff) delete dailyRecords[k];
-        saveJson(K.daily, dailyRecords);
+        for (const k of keys) if (k < cutoff) { delete dailyRecords[k]; changed = true; }
+        if (changed) saveJson(K.daily, dailyRecords);
       }
     } catch (e) { /* noop */ }
+    return changed;
+  }
+
+  async function init() {
+    trimOldDailyRecords();
+    if (onlineAuthAvailable() && authUser) {
+      app.innerHTML = '<div class="boot">正在同步记录…</div>';
+      try {
+        const exp = jwtExpMs(authUser.jwt);
+        if (!exp || exp <= Date.now() + 120000) await refreshAuthSession(true);
+      } catch (e) { console.warn('auth restore failed:', e); }
+      if (authUser) {
+        try { await syncCloudState(); } catch (e) { console.warn('cloud state load failed:', e); }
+      }
+      if (authUser && trimOldDailyRecords()) scheduleCloudSave();
+    }
     showHome();
   }
 
