@@ -281,6 +281,10 @@ img { max-width: 100%; display: block; }
 .tree-leaf.is-selected { background: var(--accent); color: #fff; border-color: var(--accent); }
 .tree-leaf .leaf-name { overflow: hidden; text-overflow: ellipsis; }
 .tree-group-title { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); margin: 0 0 7px; }
+.tree-tip { font-size: 11px; line-height: 1.55; color: var(--muted); margin: -2px 0 9px; }
+.tree-footer #treeChooseLevel { padding: 8px 10px; font-size: 12px; }
+.path-chip.note { border-color: #d9c3a0; background: #f5e9d1; color: #7a5c2e; font-weight: 800; }
+
 .tree-search-results .tree-leaf { margin-bottom: 6px; display: flex; width: 100%; }
 .tree-path-note { font-size: 11px; opacity: .65; font-weight: 600; display: block; margin-top: 2px; }
 .tree-footer { margin-top: 11px; display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }

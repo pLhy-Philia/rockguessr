@@ -436,6 +436,20 @@
     return n;
   }
 
+  // 从某个分类树节点（可以是内部层级，也可以是具体标本叶子）回溯到根。
+  function treeNodeTrail(id) {
+    const nodes = (BANK.tree && BANK.tree.nodes) || {};
+    const path = [];
+    const seen = new Set();
+    let cur = id;
+    while (cur && nodes[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      path.unshift(cur);
+      cur = nodes[cur].parentId;
+    }
+    return path;
+  }
+
   function evaluateQuestion(q, selection, elapsedMs, diff, applyTime) {
     let base = 0;
     let perfect = false;
@@ -447,12 +461,18 @@
       if (selection === q.baseId) {
         base = 1000;
         perfect = true;
-      } else if (diff === 'hard' && selection && itemsById.has(selection) && itemsById.has(q.baseId)) {
+      } else if (diff === 'hard' && selection && itemsById.has(q.baseId)) {
         const correctItem = itemsById.get(q.baseId);
-        const selectedItem = itemsById.get(selection);
-        if (correctItem.tree && selectedItem.tree) {
+        let selectedTree = null;
+        if (itemsById.has(selection)) {
+          selectedTree = itemsById.get(selection).tree;
+        } else if (BANK.tree && BANK.tree.nodes && BANK.tree.nodes[selection]) {
+          // 允许直接选到某个分类层级（不必选到具体标本）。
+          selectedTree = treeNodeTrail(selection);
+        }
+        if (correctItem.tree && selectedTree && selectedTree.length) {
           depth = correctItem.tree.length;
-          levels = commonPrefix(correctItem.tree, selectedItem.tree);
+          levels = commonPrefix(correctItem.tree, selectedTree);
           if (levels >= depth) {
             base = 1000;
             perfect = true;
@@ -522,7 +542,11 @@
     if (q.type === 'id' || q.type === 'reverse') {
       if (selection === null || selection === undefined) return '未作答';
       const it = itemsById.get(selection);
-      return it ? it.name : String(selection);
+      if (it) return it.name;
+      if (q.type === 'id' && BANK.tree && BANK.tree.nodes && BANK.tree.nodes[selection]) {
+        return treeNodeTrail(selection).map((id) => (BANK.tree.nodes[id] && BANK.tree.nodes[id].name) || id).join(' › ') + '（只选到这一层）';
+      }
+      return String(selection);
     }
     if (q.type === 'prop' || q.type === 'know') {
       if (selection === null || selection === undefined) return '未作答';
@@ -559,11 +583,14 @@
     const nodes = BANK.tree.nodes;
     const nm = (id) => (nodes[id] && nodes[id].name) || id;
     const correctRow = `<div class="path-row"><span class="path-label">正确分类</span>${item.tree.map((id) => `<span class="path-chip good">${esc(nm(id))}</span>`).join('')}</div>`;
+    let selectedTree = null;
+    if (selection && itemsById.has(selection)) selectedTree = itemsById.get(selection).tree;
+    else if (selection && nodes[selection]) selectedTree = treeNodeTrail(selection);
     let userRow;
-    if (selection && itemsById.has(selection)) {
-      const sel = itemsById.get(selection);
+    if (selectedTree && selectedTree.length) {
       const levels = res.levels || 0;
-      userRow = `<div class="path-row"><span class="path-label">你的分类</span>${sel.tree.map((id, i) => `<span class="path-chip ${i < levels ? 'good' : 'bad'}">${esc(nm(id))}</span>`).join('')}</div>`;
+      const isPartialLevel = selectedTree.length < item.tree.length && item.tree.slice(0, selectedTree.length).every((id, i) => id === selectedTree[i]);
+      userRow = `<div class="path-row"><span class="path-label">你的分类</span>${selectedTree.map((id, i) => `<span class="path-chip ${i < levels ? 'good' : 'bad'}">${esc(nm(id))}</span>`).join('')}${isPartialLevel ? '<span class="path-chip note">只选到这一层</span>' : ''}</div>`;
     } else {
       userRow = '<div class="path-row"><span class="path-label">你的分类</span><span class="result-note">未作答</span></div>';
     }
@@ -867,8 +894,13 @@
       const treeState = { current: rootId, selected: null, query: '', focus: 0 };
       container.innerHTML = `<div class="tree">
         <input class="tree-search" id="treeSearchInput" type="search" placeholder="搜索名称（中文 / 英文）" autocomplete="off">
+        <div class="tree-tip">可以继续下探到具体标本，也可以只选到某一层作答；层级越粗，得分越低。${keymap ? '键盘：→ 展开，确认键先选层、再按确认提交。' : ''}</div>
         <div id="treeBody"></div>
-        <div class="tree-footer"><div class="tree-selected" id="treeSelected"></div><button class="btn primary" id="treeSubmit" type="button" disabled>确定</button></div>
+        <div class="tree-footer">
+          <div class="tree-selected" id="treeSelected"></div>
+          <button class="btn" id="treeChooseLevel" type="button">选这层</button>
+          <button class="btn primary" id="treeSubmit" type="button" disabled>确定</button>
+        </div>
       </div>`;
       const searchInput = $('#treeSearchInput', container);
       const rootItems = BANK.items.filter((it) => it.treeRoot === rootId);
@@ -907,11 +939,20 @@
       function updateFooter() {
         const selectedEl = $('#treeSelected', container);
         const submit = $('#treeSubmit', container);
+        const choose = $('#treeChooseLevel', container);
+        const current = nodes[treeState.current];
+        if (choose) {
+          choose.disabled = !current || !!current.leaf;
+          choose.textContent = '就选「' + nodeName(treeState.current) + '」这层';
+        }
         if (treeState.selected && itemsById.has(treeState.selected)) {
           selectedEl.innerHTML = '已选：<b>' + esc(itemsById.get(treeState.selected).name) + '</b>';
           submit.disabled = false;
+        } else if (treeState.selected && nodes[treeState.selected]) {
+          selectedEl.innerHTML = '已选层级：<b>' + esc(nodeName(treeState.selected)) + '</b>（只选到这一层）';
+          submit.disabled = false;
         } else {
-          selectedEl.textContent = '还没有选择具体标本';
+          selectedEl.textContent = '还没有选择；可以继续选具体标本，或直接选当前层';
           submit.disabled = true;
         }
       }
@@ -1015,7 +1056,20 @@
         const el = btns[treeState.focus];
         if (!el) return true;
         if (el.hasAttribute('data-node')) {
-          if (action === 'right' || action === 'confirm') goToNode(el.getAttribute('data-node'));
+          const nodeId = el.getAttribute('data-node');
+          if (action === 'right') {
+            goToNode(nodeId);
+            return true;
+          }
+          if (action === 'confirm') {
+            if (treeState.selected === nodeId) {
+              finish(nodeId);
+            } else {
+              treeState.selected = nodeId;
+              renderTreeBody();
+            }
+            return true;
+          }
           return true;
         }
         if (el.hasAttribute('data-leaf')) {
@@ -1037,6 +1091,17 @@
       searchInput.addEventListener('input', () => {
         treeState.query = searchInput.value;
         treeState.focus = 0;
+        renderTreeBody();
+      });
+      $('#treeChooseLevel', container).addEventListener('click', () => {
+        if (done) return;
+        const id = treeState.current;
+        if (!id || !nodes[id] || nodes[id].leaf) return;
+        treeState.selected = id;
+        if (treeState.query) {
+          treeState.query = '';
+          if (searchInput) searchInput.value = '';
+        }
         renderTreeBody();
       });
       $('#treeSubmit', container).addEventListener('click', () => {
