@@ -64,7 +64,7 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
-  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '地质图', knowledge: '地科奥赛', all: '全部', wrong: '错题本' };
+  const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '读图实践', knowledge: '地科奥赛', all: '全部', wrong: '错题本' };
   const VARIANT_LABEL = {
     id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
     cleavage: '解理', class: '分类', subclass: '岩石类型', group: '构造类别', desc: '构造特征', map: '读图',
@@ -90,7 +90,6 @@
   duoPrefs = {
     mode: duoPrefs.mode === 'finite' ? 'finite' : 'infinite',
     rounds: Math.max(1, Math.min(100, Number(duoPrefs.rounds) || 6)),
-    hpRule: duoPrefs.hpRule === 'perRound' ? 'perRound' : 'cumulative',
   };
   let authUser = IS_OFFLINE_BUILD ? null : loadJson(K.authUser, null);
   if (!authUser || typeof authUser !== 'object' || !authUser.jwt) authUser = null;
@@ -172,6 +171,12 @@
   }
   function questionCountForBank(bank) {
     return BANK.questions.filter((q) => bank === 'olympiad' ? isOlympiadQuestion(q) : !isOlympiadQuestion(q)).length;
+  }
+  const IMAGE_BASE_WEIGHTS = { mineral: 0.5, rock: 1.3, structure: 1.3, fossil: 1.0, weather: 1.4, map: 1.9, meteorite: 0.2 };
+  function weightedImageBasePick(pool, rand) {
+    if (!pool.length) return null;
+    const weights = pool.map((id) => IMAGE_BASE_WEIGHTS[(baseInfo.get(id) || {}).category] || 1);
+    return pool[weightedIndex(weights, rand)];
   }
   function saveBankPrefs() { saveJson(K.bankPrefs, bankPrefs); }
   function bankSelectorHTML() {
@@ -450,6 +455,13 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day || '')) return day || '';
     return `${Number(day.slice(0, 4))} 年 ${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日`;
   }
+  function shiftDay(day, delta) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || '');
+    if (!m) return day || '';
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    d.setUTCDate(d.getUTCDate() + Number(delta || 0));
+    return d.toISOString().slice(0, 10);
+  }
   function fmtSeconds(ms) {
     return Math.max(0, Math.round(Number(ms || 0) / 1000)) + 's';
   }
@@ -525,6 +537,16 @@
   // ------------------------------------------------------------
   const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+  // 单选类题目满分 500；分类树和多选标签仍按 1000 分制。
+  function isSingleChoiceQuestion(q, diff) {
+    if (!q) return false;
+    if (q.type === 'reverse' || q.type === 'prop' || q.type === 'know') return true;
+    return q.type === 'id' && diff === 'simple';
+  }
+  function questionMaxScore(q, diff) {
+    return isSingleChoiceQuestion(q, diff) ? 500 : 1000;
+  }
+
   function commonPrefix(a, b) {
     let n = 0;
     while (n < a.length && n < b.length && a[n] === b[n]) n += 1;
@@ -554,7 +576,7 @@
 
     if (q.type === 'id') {
       if (selection === q.baseId) {
-        base = 1000;
+        base = diff === 'simple' ? 500 : 1000;
         perfect = true;
       } else if (diff === 'hard' && selection && itemsById.has(q.baseId)) {
         const correctItem = itemsById.get(q.baseId);
@@ -578,12 +600,12 @@
       }
     } else if (q.type === 'reverse') {
       if (selection === q.baseId) {
-        base = 1000;
+        base = 500;
         perfect = true;
       }
     } else if (q.type === 'prop' || q.type === 'know') {
       if (selection === q.answerIndex) {
-        base = 1000;
+        base = 500;
         perfect = true;
       }
     } else if (q.type === 'tag') {
@@ -671,6 +693,18 @@
     return `<div class="credit">图源：${esc(author)} · ${licHtml} · ${source}</div>`;
   }
 
+  // 反向看图题答错时，把正确的那张图片补给学生，再配合下方解析。
+  function correctImageRevealHTML(q, res) {
+    if (!q || q.type !== 'reverse' || !res || res.perfect) return '';
+    const item = itemsById.get(q.baseId);
+    const im = item && item.images && item.images[0];
+    if (!item || !im) return '';
+    return `<div class="answer-reveal">
+      <img src="${esc(imgSrc(im.src))}" alt="${esc(item.name)} 的正确图片" draggable="false">
+      <div class="answer-reveal-cap">正确答案：${esc(item.name)}</div>
+    </div>`;
+  }
+
   function treePathsHTML(q, selection, res, diff) {
     if (q.type !== 'id' || diff !== 'hard') return '';
     const item = itemsById.get(q.baseId);
@@ -712,6 +746,7 @@
       <div class="result-head"><span class="badge ${badge.cls}">${badge.label}</span><span class="result-note">${esc(opts.headerRight || '')}</span></div>
       <h2 class="result-answer">${esc(answerText(q))}</h2>
       ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
+      ${correctImageRevealHTML(q, res)}
       <div class="result-line"><b>你的作答：</b>${esc(selectionText(q, selection))}</div>
       ${paths}
       ${cellsHtml ? `<div class="result-score-grid">${cellsHtml}</div>` : ''}
@@ -1263,7 +1298,7 @@
     const q = opts.question;
     const media = questionMedia(q);
     const hasMedia = !!media;
-    const promptHtml = `<div class="prompt ${q.type === 'know' ? 'small' : ''}">${esc(q.prompt)}</div>`;
+    const promptHtml = `<div class="prompt ${q.type === 'know' || (q.type === 'tag' && q.category === 'knowledge') ? 'small' : ''}">${esc(q.prompt)}</div>`;
     const html = `<div class="game">
       <div class="game-bar">
         <button class="back-btn" id="gameBack" type="button">← 返回</button>
@@ -1325,9 +1360,9 @@
       <div class="modal-top"><h2 style="margin:0;font-size:26px;font-weight:900">无限挑战规则</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
       <ul class="rules-list">
         <li>初始生命 1500；每层一题，按「目标分数 − 本题得分」掉血，完全答对不扣血。护盾会先吸收伤害。</li>
-        <li>第 1–50 层目标分从 250 逐步升到 650，51 层以后固定 650。</li>
-        <li>无限挑战计时：25 秒内时间系数 1.0，60 秒后降为 0.65。得分 = 基础分 × 时间系数；完全答对至少 650 分，不会低于最高目标分。</li>
-        <li>识别题要逐级选分类树；答到同一分支也能拿部分分。多选标签答错选项会扣分。</li>
+        <li>第 1–50 层基础目标分从 250 逐步升到 650，51 层以后固定 650。单选题（含读图、反向看图、知识题等）满分 500，目标分按满分比例折算为 125–325；分类树和多选标签仍按 1000 分制。</li>
+        <li>无限挑战计时：25 秒内时间系数 1.0，60 秒后降为 0.65。得分 = 基础分 × 时间系数；完全答对时得分不会低于本题对应的目标分。</li>
+        <li>识别题要逐级选分类树；答到同一分支也能拿部分分。单选题 500 分制；多选标签 1000 分制，答错选项会扣分。</li>
         <li>每通过 5 层，从「回复生命 / 获得护盾 / 提升生命上限」里选一项奖励。</li>
         <li>每通过 10 层，额外获得 1 张提示卡（第 10、20、30……层，自动发放，不占每 5 层的奖励选择）。</li>
         <li>提示卡可在答题前使用一次：分类树会自动定位到按最低时间系数也至少能拿 500 分的层级；单选题、图片题和多选题给出文字线索。</li>
@@ -1353,6 +1388,13 @@
   }
   function getDailyRecord(day, mode) {
     return dailyRecords[dailyRecordKey(day, mode)] || null;
+  }
+  function getDailyRecordAny(day) {
+    for (const mode of ['image', 'olympiad', 'mixed']) {
+      const rec = getDailyRecord(day, mode);
+      if (rec) return rec;
+    }
+    return null;
   }
   function normalizeDailyRecords() {
     let changed = false;
@@ -1382,6 +1424,21 @@
     dailyOrderCache.set(cacheKey, order);
     return order;
   }
+  const DAILY_IMAGE_CATS = ['mineral', 'rock', 'structure', 'fossil', 'weather', 'map'];
+  // 每日图片题库按分类均衡抽题，避免被数量最多的偏细矿物题淹没。
+  function dailyImageCatsForDay(day, count) {
+    const offset = ((dayNumber(day) % DAILY_IMAGE_CATS.length) + DAILY_IMAGE_CATS.length) % DAILY_IMAGE_CATS.length;
+    const out = [];
+    for (let i = 0; i < count; i++) out.push(DAILY_IMAGE_CATS[(offset + i) % DAILY_IMAGE_CATS.length]);
+    return out;
+  }
+  function dailyCategoryBase(cat, day, salt) {
+    const bases = (catalog[cat] || []).slice().sort();
+    if (!bases.length) return null;
+    const order = shuffleWith(bases, rng('daily-cat-v1|' + cat + '|' + (BANK.version || '')));
+    const idx = ((dayNumber(day) + (Number(salt) || 0)) % order.length + order.length) % order.length;
+    return order[idx];
+  }
   function pickQuestionForBase(baseId, rand) {
     const variants = byBase.get(baseId) || [];
     if (!variants.length) return null;
@@ -1400,14 +1457,34 @@
     const counts = mode === 'mixed' ? { image: 3, olympiad: 3 } : mode === 'olympiad' ? { olympiad: 6 } : { image: 6 };
     const out = [];
     const used = new Set();
-    for (const kind of ['image', 'olympiad']) {
-      const count = counts[kind] || 0;
-      if (!count) continue;
-      const order = dailyBankOrder(kind);
-      if (!order.length) continue;
-      // 每天推进固定步长，题目耗尽前不会重复；同一题库搭档每天全站同题。
-      const start = ((dateIndex * Math.max(1, count)) % order.length + order.length) % order.length;
-      for (let i = 0; i < count; i++) {
+    const imageCount = counts.image || 0;
+    if (imageCount) {
+      // 图片题库每天按分类均衡抽题：矿物最多占 1/6，读图实践、岩石、构造、古生物、天气轮流出现。
+      for (const cat of dailyImageCatsForDay(day, imageCount)) {
+        const baseId = dailyCategoryBase(cat, day, 0);
+        if (!baseId || used.has(baseId)) continue;
+        const q = pickQuestionForBase(baseId, rng(day + '|' + mode + '|' + baseId + '|cat'));
+        if (!q) continue;
+        used.add(baseId);
+        out.push(q);
+      }
+      if (out.length < imageCount) {
+        const order = dailyBankOrder('image');
+        for (const baseId of order) {
+          if (out.length >= imageCount) break;
+          if (used.has(baseId)) continue;
+          const q = pickQuestionForBase(baseId, rng(day + '|' + mode + '|' + baseId + '|v3'));
+          if (!q) continue;
+          used.add(baseId);
+          out.push(q);
+        }
+      }
+    }
+    const olympiadCount = counts.olympiad || 0;
+    if (olympiadCount) {
+      const order = dailyBankOrder('olympiad');
+      const start = ((dateIndex * Math.max(1, olympiadCount)) % Math.max(1, order.length) + Math.max(1, order.length)) % Math.max(1, order.length);
+      for (let i = 0; i < olympiadCount && order.length; i++) {
         const baseId = order[(start + i) % order.length];
         if (used.has(baseId)) continue;
         const q = pickQuestionForBase(baseId, rng(day + '|' + mode + '|' + baseId + '|v3'));
@@ -1433,56 +1510,97 @@
 
   function showDailyIntro() {
     const day = todayStr();
+    const yesterday = shiftDay(day, -1);
     const bankMode = bankModeFromPrefs();
-    const rec = recordsEnabled() ? getDailyRecord(day, bankMode) : null;
+    const online = onlineAuthAvailable();
+    const guestLocked = online && !authUser;
+    const rec = recordsEnabled() ? getDailyRecordAny(day) : null;
+    const completedMode = rec ? (rec.bankMode || 'image') : bankMode;
+    let todayBlock;
+    if (rec) {
+      todayBlock = `
+        <p class="intro-text">今日已完成 · ${esc(bankModeLabel(completedMode))}。每天只能挑战一次，排行榜按这一次的成绩计算。</p>
+        <div class="metric-grid">
+          <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt(rec.maxScore || (rec.total || 6) * 1000)}</span></div>
+          <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
+          <div class="metric"><span class="value">${fmtDuration(rec.durationMs)}</span><span class="label">总用时</span></div>
+        </div>
+        <div id="dailySubmitArea"></div>
+        <div class="intro-actions">
+          <button class="btn" id="btnDailyRank" type="button">今日排名</button>
+        </div>`;
+    } else if (guestLocked) {
+      todayBlock = `
+        <p class="intro-text">线上版未登录只能做往期题目。登录后才能参加今日挑战；每天只能挑战一次。</p>
+        <div class="intro-actions">
+          <button class="btn primary big" id="btnDailyLogin" type="button">登录后挑战今日</button>
+          <button class="btn" id="btnDailyRank" type="button">今日排名</button>
+        </div>`;
+    } else {
+      todayBlock = `
+        <p class="intro-text">每天 6 题，全站同题；每天只能正式挑战一次，排行榜按这一次的成绩计算。答得越快，得分越高。</p>
+        <div class="intro-actions">
+          <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
+          <button class="btn" id="btnDailyRank" type="button">今日排名</button>
+        </div>`;
+    }
     const html = `${pageBarHTML('每日挑战', dateLabel(day))}
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">每日挑战</h1>
         ${bankSelectorHTML()}
-        ${rec ? `
-          <p class="intro-text">${esc(bankModeLabel(bankMode))} · 今天已经完成了。</p>
-          <div class="metric-grid">
-            <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt((rec.total || 6) * 1000)}</span></div>
-            <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
-            <div class="metric"><span class="value">${fmtDuration(rec.durationMs)}</span><span class="label">总用时</span></div>
+        ${todayBlock}
+        <div class="rule-card" style="margin-top:16px">
+          <b>往期练习</b> · 不计排行榜，可以反复做。
+          <div class="duo-finite" style="margin-top:10px">
+            <label class="duo-round-row" for="dailyPastDate"><span>选择日期</span><input id="dailyPastDate" type="date" value="${yesterday}" max="${yesterday}"></label>
+            <button class="btn" id="btnDailyPast" type="button">做往期题目</button>
           </div>
-          <div id="dailySubmitArea"></div>
-          <div class="intro-actions">
-            <button class="btn primary" id="btnDailyPractice" type="button">再练一次</button>
-            <button class="btn" id="btnDailyRank" type="button">每日排名</button>
-          </div>
-        ` : `
-          <p class="intro-text">每天 6 题，全站同题；同一题库组合单独排行。答得越快，得分越高。</p>
-          <div class="intro-actions">
-            <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
-            <button class="btn" id="btnDailyRank" type="button">每日排名</button>
-          </div>
-        `}
+        </div>
       </div></div>`;
     setView(html);
     bindPageBack();
     bindBankSelector(showDailyIntro);
-    const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily', bankMode));
+    const rank = $('#btnDailyRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily', completedMode));
     const start = $('#btnDailyStart'); if (start) start.addEventListener('click', () => startDaily(true));
-    const practice = $('#btnDailyPractice'); if (practice) practice.addEventListener('click', () => startDaily(false));
+    const login = $('#btnDailyLogin'); if (login) login.addEventListener('click', () => openAuth('login', showDailyIntro));
+    const past = $('#btnDailyPast');
+    if (past) past.addEventListener('click', () => {
+      const input = $('#dailyPastDate');
+      const chosen = input ? input.value : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(chosen) || chosen >= day) {
+        if (input) input.value = yesterday;
+        return;
+      }
+      startDaily(false, chosen);
+    });
     const submitArea = $('#dailySubmitArea');
     if (rec && submitArea) mountDailySubmitForm(submitArea, rec);
   }
 
-  function startDaily(official) {
-    const day = todayStr();
+  function startDaily(official, dayOverride) {
+    const today = todayStr();
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(dayOverride || '') ? dayOverride : today;
+    if (day > today) { showDailyIntro(); return; }
+    const isToday = day === today;
+    if (isToday) {
+      if (onlineAuthAvailable() && !authUser) { openAuth('login', showDailyIntro); return; }
+      if (!official) { showDailyIntro(); return; }
+      if (!recordsEnabled() || getDailyRecordAny(day)) { showDailyIntro(); return; }
+    }
     const bankMode = bankModeFromPrefs();
     const questions = buildDailyQuestions(day, bankMode);
     if (!questions.length) return;
+    const maxScore = questions.reduce((sum, q) => sum + questionMaxScore(q, 'hard'), 0);
     active = {
       mode: 'daily',
-      official: !!official && recordsEnabled() && !getDailyRecord(day, bankMode),
+      official: isToday && !!official && recordsEnabled() && !getDailyRecordAny(day),
       day,
       bankMode,
       difficulty: 'hard',
       questions,
       index: 0,
       totalScore: 0,
+      maxScore,
       correctCount: 0,
       totalTime: 0,
       startedAt: 0,
@@ -1500,7 +1618,7 @@
     if (!q) { finishDaily(); return; }
     renderSoloQuestion({
       title: '每日挑战',
-      subtitle: `第 ${g.index + 1} / ${g.questions.length} 题 · 困难版 · ${g.official ? '今日正式挑战' : '练习不计榜'}`,
+      subtitle: `第 ${g.index + 1} / ${g.questions.length} 题 · 困难版 · ${g.official ? '今日正式挑战' : (g.day === todayStr() ? '练习不计榜' : '往期练习 · 不计榜')}`,
       difficulty: 'hard',
       question: q,
       showTimer: true,
@@ -1556,6 +1674,7 @@
           date: day,
           bankMode,
           score: g.totalScore,
+          maxScore: g.maxScore,
           correct: g.correctCount,
           total: g.questions.length,
           durationMs: Math.round(g.totalTime),
@@ -1570,6 +1689,7 @@
     const summary = {
       official: g.official,
       score: g.totalScore,
+      maxScore: g.maxScore,
       correct: g.correctCount,
       total: g.questions.length,
       durationMs: Math.round(g.totalTime),
@@ -1585,21 +1705,24 @@
         <h1 class="summary-title">${summary.official ? '今日挑战完成' : '这一轮练完了'}</h1>
         <p class="summary-sub">${dateLabel(day)} · ${esc(bankModeLabel(bankMode))} · 共 ${summary.total} 题</p>
         <div class="metric-grid">
-          <div class="metric accent"><span class="value">${fmt(summary.score)}</span><span class="label">总分 / ${fmt(summary.total * 1000)}</span></div>
+          <div class="metric accent"><span class="value">${fmt(summary.score)}</span><span class="label">总分 / ${fmt(summary.maxScore || summary.total * 1000)}</span></div>
           <div class="metric"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">满分命中</span></div>
           <div class="metric"><span class="value">${fmtDuration(summary.durationMs)}</span><span class="label">总用时</span></div>
         </div>
+        ${summary.official ? '<div class="result-note" style="margin-top:10px">每日只允许正式挑战一次，排行榜按这一次的成绩计算。</div>' : ''}
         ${summary.official && record ? '<div class="summary-block"><h3>每日排行榜</h3><div id="dailySubmitArea"></div></div>' : ''}
         <div class="summary-block">
           <div class="summary-actions">
-            <button class="btn primary" id="btnDailyPractice2" type="button">再练一次</button>
+            ${summary.official ? '' : '<button class="btn primary" id="btnDailyPractice2" type="button">再练一次</button>'}
             <button class="btn" id="btnDailyRank2" type="button">每日排名</button>
+            <button class="btn" id="btnDailyBack" type="button">返回每日</button>
           </div>
         </div>
       </div></div>`);
     bindPageBack();
     const rank = $('#btnDailyRank2'); if (rank) rank.addEventListener('click', () => showLeaderboard('daily', bankMode));
-    const practice = $('#btnDailyPractice2'); if (practice) practice.addEventListener('click', () => startDaily(false));
+    const practice = $('#btnDailyPractice2'); if (practice) practice.addEventListener('click', () => startDaily(false, day));
+    const back = $('#btnDailyBack'); if (back) back.addEventListener('click', showDailyIntro);
     const area = $('#dailySubmitArea');
     if (area && record) mountDailySubmitForm(area, record);
   }
@@ -1653,7 +1776,7 @@
         { key: 'fossil', title: '古生物', unit: '母题' },
         { key: 'weather', title: '大气与天气', unit: '母题' },
         { key: 'meteorite', title: '陨石', unit: '母题' },
-        { key: 'map', title: '地质图', unit: '道' },
+        { key: 'map', title: '读图实践', unit: '道' },
       );
     }
     if (bankPrefs.olympiad) cats.push({ key: 'knowledge', title: '地科奥赛', unit: '道' });
@@ -1872,6 +1995,12 @@
     if (floor <= 50) return Math.round(250 + 400 * (floor - 1) / 49);
     return 650;
   }
+  // 单选题等 500 分制题目的目标分按满分比例折算，避免“答对仍扣血”。
+  function towerTargetForQuestion(floor, q) {
+    const base = towerTarget(floor);
+    const max = questionMaxScore(q, 'hard');
+    return Math.max(1, Math.round(base * max / 1000));
+  }
   function towerCoeff(floor, mitigation) {
     const base = floor >= 51 ? 1.05 + 0.05 * (floor - 51) : 1;
     return Math.max(0.5, base - 0.05 * (mitigation || 0));
@@ -2016,7 +2145,8 @@
         const structureWeight = 1.2 + Math.min(1.2, floor / 70);
         const fossilWeight = 1.0 + Math.min(0.8, floor / 90);
         const weatherWeight = 1.4 + Math.min(0.8, floor / 80);
-        const weights = [4.2, 2.4, structureWeight, fossilWeight, weatherWeight, 0.8, 0.2];
+        // 降低偏细矿物的权重，提高岩石、地质构造、天气以及读图/实践题的比重。
+        const weights = [1.6, 2.7, structureWeight + 0.2, fossilWeight + 0.2, weatherWeight + 0.2, 2.2, 0.2];
         let chosenCat = weightedPick(cats, weights, rand);
         let pool = (catalog[chosenCat] || []).filter((id) => !used.has(id) && (baseInfo.get(id) || {}).difficulty <= cap);
         if (!pool.length) {
@@ -2153,7 +2283,7 @@
     if (!g || g.mode !== 'tower') return;
     const q = questionsById.get(g.plan[g.floor - 1]);
     if (!q) { finishTower('ended'); return; }
-    const target = towerTarget(g.floor);
+    const target = towerTargetForQuestion(g.floor, q);
     g.hintUsed = false;
     renderSoloQuestion({
       title: '无限挑战',
@@ -2176,7 +2306,7 @@
     const elapsed = Date.now() - g.startedAt;
     const res = evaluateQuestion(q, selection, elapsed, 'hard', true, TOWER_MIN_TIME_FACTOR);
     recordAnswerStats(q, res);
-    const target = towerTarget(g.floor);
+    const target = towerTargetForQuestion(g.floor, q);
     const coeff = towerCoeff(g.floor, g.mitigation);
     // 完全答对绝不掉血；即使以后调高目标分，这个约定也不会被破坏。
     const rawDamage = res.perfect ? 0 : Math.max(0, target - res.score);
@@ -2224,10 +2354,12 @@
       { key: 'shield', title: '获得 300 护盾', sub: shieldAdd > 0 ? `当前护盾 ${fmt(g.shield)}，护盾上限 900` : '护盾已满，暂时用不上', disabled: shieldAdd <= 0 },
       { key: 'fortify', title: '生命上限 +200', sub: `并回复 200 生命（当前 ${fmt(g.hp)} / ${fmt(g.maxHp)}）`, disabled: false },
     ];
+    const nextQ = questionsById.get(g.plan[g.floor]);
+    const nextTarget = nextQ ? towerTargetForQuestion(g.floor + 1, nextQ) : towerTarget(g.floor + 1);
     openModal(`<div class="modal-card">
       <div class="result-head"><span class="badge green">第 ${fmt(g.floor)} 层通过</span><span class="result-note">选择一项奖励</span></div>
       <h2 class="result-answer">喘口气，继续往下</h2>
-      <p class="result-note">生命 ${fmt(g.hp)} / ${fmt(g.maxHp)} · 护盾 ${fmt(g.shield)} · 提示卡 ×${fmt(Number(g.hints) || 0)} · 下一层目标 ${fmt(towerTarget(g.floor + 1))} 分</p>
+      <p class="result-note">生命 ${fmt(g.hp)} / ${fmt(g.maxHp)} · 护盾 ${fmt(g.shield)} · 提示卡 ×${fmt(Number(g.hints) || 0)} · 下一层目标 ${fmt(nextTarget)} 分</p>
       ${hintBonus ? `<div class="rule-card"><b>第 ${fmt(g.floor)} 层额外奖励：</b>提示卡 ×1。选完下面的奖励后会自动放入背包。</div>` : ''}
       <div class="choice-grid" style="margin-top:14px">
         ${options.map((o) => `<button class="choice" type="button" data-reward="${o.key}" ${o.disabled ? 'disabled' : ''}><span class="choice-title">${o.title}</span><span class="choice-sub">${o.sub}</span></button>`).join('')}
@@ -2312,11 +2444,15 @@
   // duo (same screen)
   // ------------------------------------------------------------
   const DUO_MAX_HP = 3000;
-  const DUO_DAMAGE_FACTOR = 0.3;
+  const DUO_DAMAGE_START_ROUND = 6;
+  const DUO_DAMAGE_STEP = 0.5;
   function saveDuoPrefs() { saveJson(K.duoPrefs, duoPrefs); }
+  // 前 5 回合 1 倍，第 6 回合起每回合 +0.5 倍（1.5、2、2.5……）。
+  function duoDamageMultiplier(round) {
+    return 1 + DUO_DAMAGE_STEP * Math.max(0, (Number(round) || 1) - DUO_DAMAGE_START_ROUND + 1);
+  }
   function duoModeTitle(g) {
-    if (g.duoMode === 'infinite') return '无限回合';
-    return g.duoHpRule === 'perRound' ? '有限回合 · 每回合独立' : '有限回合 · 生命累计';
+    return g.duoMode === 'infinite' ? '无限回合 · 血量对战' : '有限回合 · 加分赛';
   }
   function pickDuoQuestion(g) {
     const kinds = g.bankMode === 'mixed' ? ['image', 'olympiad'] : [g.bankMode === 'olympiad' ? 'olympiad' : 'image'];
@@ -2329,7 +2465,10 @@
     const kind = available[Math.floor(Math.random() * available.length)];
     const pool = bankBaseIds(kind).filter((id) => !g.usedBases.has(id));
     if (!pool.length) return null;
-    const baseId = pool[Math.floor(Math.random() * pool.length)];
+    const baseId = kind === 'image'
+      ? weightedImageBasePick(pool, Math.random)
+      : pool[Math.floor(Math.random() * pool.length)];
+    if (!baseId) return null;
     g.usedBases.add(baseId);
     return pickQuestionForBase(baseId, Math.random);
   }
@@ -2339,31 +2478,22 @@
     const html = `${pageBarHTML('双人同屏')}
       <div class="intro-wrap"><div class="intro-card">
         <h1 class="intro-title">双人同屏</h1>
-        <p class="intro-text">两边同时作答，分数差变成伤害；初始生命 3,000，伤害 = 分差 × 0.3。</p>
+        <p class="intro-text">两边同时作答。无限回合是 3,000 血对战：伤害按原始分差计算，第 6 回合起每回合增加 0.5 倍伤害；有限回合改为累计加分赛，双方不扣血，总分高者胜。</p>
         ${bankSelectorHTML()}
         <div class="duo-mode-grid">
           <button class="choice ${!finite ? 'active' : ''}" type="button" data-duo-mode="infinite">
             <span class="choice-title">无限回合</span>
-            <span class="choice-sub">一直打到一方生命归零；每 5 回合双方各选一次强化（回复生命 / 护盾 / 生命上限），没有提示卡。</span>
+            <span class="choice-sub">打到一方生命归零；每 5 回合双方各选一次强化（回复生命 / 护盾 / 生命上限 +200），没有提示卡。</span>
           </button>
           <button class="choice ${finite ? 'active' : ''}" type="button" data-duo-mode="finite">
             <span class="choice-title">有限回合</span>
-            <span class="choice-sub">打满指定回合；默认 6 回合，可自选回合数和血量规则。</span>
+            <span class="choice-sub">打满指定回合；双方累计得分，最后总分高者胜；默认 6 回合。</span>
           </button>
         </div>
         ${finite ? `<div class="duo-finite">
           <label class="duo-round-row" for="duoRoundsInput"><span>回合数</span><input id="duoRoundsInput" type="number" min="1" max="100" step="1" value="${duoPrefs.rounds}"><span>（默认 6 回合）</span></label>
-          <div class="duo-rule-grid">
-            <button class="choice ${duoPrefs.hpRule === 'perRound' ? 'active' : ''}" type="button" data-duo-hp-rule="perRound">
-              <span class="choice-title">每回合独立</span>
-              <span class="choice-sub">每回合从满血开始，结算后把剩余生命相加，总数高者胜。</span>
-            </button>
-            <button class="choice ${duoPrefs.hpRule === 'cumulative' ? 'active' : ''}" type="button" data-duo-hp-rule="cumulative">
-              <span class="choice-title">生命累计</span>
-              <span class="choice-sub">从头到尾共用一条生命；先归零者负，打满后生命少者负。</span>
-            </button>
-          </div>
-        </div>` : `<p class="duo-rule-note">每 5 回合：双方各自从「回复生命 / 获得护盾 / 生命上限 +200」里选一项，没有提示卡。</p>`}
+          <p class="duo-rule-note">有限回合只比累计得分：答对得分、答错不得分，不会扣血，也没有加倍机制。</p>
+        </div>` : `<p class="duo-rule-note">伤害 = 分差 × 回合倍率：前 5 回合 1 倍，第 6 回合 1.5 倍，第 7 回合 2 倍，之后每回合再 +0.5。完全公平的回合不会造成伤害。</p>`}
         <div class="difficulty-panel" style="margin:14px 0 16px">
           <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
@@ -2380,11 +2510,6 @@
       const mode = btn.getAttribute('data-duo-mode') === 'finite' ? 'finite' : 'infinite';
       if (duoPrefs.mode === mode) return;
       duoPrefs.mode = mode;
-      saveDuoPrefs();
-      showDuoIntro();
-    }));
-    $$('[data-duo-hp-rule]', app).forEach((btn) => btn.addEventListener('click', () => {
-      duoPrefs.hpRule = btn.getAttribute('data-duo-hp-rule') === 'perRound' ? 'perRound' : 'cumulative';
       saveDuoPrefs();
       showDuoIntro();
     }));
@@ -2415,7 +2540,6 @@
       bankMode,
       duoMode: mode,
       duoRounds: rounds,
-      duoHpRule: duoPrefs.hpRule === 'perRound' ? 'perRound' : 'cumulative',
       index: 0,
       total: rounds,
       currentQuestion: null,
@@ -2423,7 +2547,6 @@
       hp: [DUO_MAX_HP, DUO_MAX_HP],
       maxHp: [DUO_MAX_HP, DUO_MAX_HP],
       shield: [0, 0],
-      roundTotals: [0, 0],
       scores: [0, 0],
       rounds: [],
       startedAt: 0,
@@ -2461,15 +2584,16 @@
     const playerPanel = (i) => `<section class="duo-player ${i === 0 ? 'p1' : 'p2'}" id="duoPlayer${i}">
       <div class="duo-head"><span class="duo-name">玩家 ${i + 1}</span><span class="duo-status" id="duoStatus${i}">作答中…</span></div>
       <div class="duo-keyhint">${i === 0 ? 'W A S D 选择 · 空格确认' : '↑ ↓ ← → 选择 · Enter 确认'}</div>
-      ${hpPanel(i)}
-      <div class="duo-score">总分 <b>${fmt(g.scores[i])}</b>${g.duoMode === 'finite' && g.duoHpRule === 'perRound' ? ` · 累计剩余 <b>${fmt(g.roundTotals[i])}</b>` : ''}</div>
+      ${g.duoMode === 'infinite' ? hpPanel(i) : ''}
+      <div class="duo-score">${g.duoMode === 'infinite' ? '总分' : '累计得分'} <b>${fmt(g.scores[i])}</b></div>
       <div class="duo-answer" id="duoAnswer${i}"><div class="zone-loading">准备中…</div></div>
     </section>`;
     const roundLabel = g.duoMode === 'finite' ? `第 ${Math.min(g.index + 1, g.duoRounds)} / ${g.duoRounds} 回合` : `第 ${g.index + 1} 回合`;
+    const mult = duoDamageMultiplier(g.index + 1);
     const html = `<div class="game">
       <div class="game-bar">
         <button class="back-btn" id="gameBack" type="button">← 返回</button>
-        <div class="game-title">双人同屏<small>${esc(roundLabel)} · ${esc(duoModeTitle(g))} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</small></div>
+        <div class="game-title">双人同屏<small>${esc(roundLabel)} · ${esc(duoModeTitle(g))}${g.duoMode === 'infinite' ? ` · 伤害 ×${mult.toFixed(1)}` : ''} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</small></div>
         <div class="game-right"><span class="timer" id="duoTimer">${Math.ceil(g.timeLimit / 1000)}s</span></div>
       </div>
       <div class="duo-board">
@@ -2563,22 +2687,20 @@
       true,
     ));
     const roundNumber = g.index + 1;
+    const isInfinite = g.duoMode === 'infinite';
     const scoreDiff = Math.abs(results[0].score - results[1].score);
+    const mult = isInfinite ? duoDamageMultiplier(roundNumber) : 1;
     let loser = null;
     if (results[0].score < results[1].score) loser = 0;
     else if (results[1].score < results[0].score) loser = 1;
-    const damage = loser === null ? 0 : Math.round(scoreDiff * DUO_DAMAGE_FACTOR);
+    const damage = isInfinite && loser !== null ? Math.round(scoreDiff * mult) : 0;
     let absorbed = 0;
     let hpLoss = 0;
-    if (loser !== null) {
+    if (isInfinite && loser !== null) {
       absorbed = Math.min(g.shield[loser], damage);
       g.shield[loser] -= absorbed;
       hpLoss = damage - absorbed;
       g.hp[loser] = Math.max(0, g.hp[loser] - hpLoss);
-    }
-    if (g.duoMode === 'finite' && g.duoHpRule === 'perRound') {
-      g.roundTotals[0] += g.hp[0];
-      g.roundTotals[1] += g.hp[1];
     }
     g.scores[0] += results[0].score;
     g.scores[1] += results[1].score;
@@ -2589,37 +2711,39 @@
       absorbed,
       hpLoss,
       loser,
+      multiplier: mult,
+      scoreDiff,
       hp: g.hp.slice(),
-      roundTotals: g.roundTotals.slice(),
     });
-    const finalFinite = g.duoMode === 'finite' && roundNumber >= g.duoRounds;
-    const dead = g.hp[0] <= 0 || g.hp[1] <= 0;
-    const over = g.duoMode === 'infinite'
-      ? dead
-      : (g.duoHpRule === 'perRound' ? finalFinite : (finalFinite || dead));
+    const finalFinite = !isInfinite && roundNumber >= g.duoRounds;
+    const dead = isInfinite && (g.hp[0] <= 0 || g.hp[1] <= 0);
+    const over = isInfinite ? dead : finalFinite;
     const badge = (res) => res.perfect ? '完全正确' : res.base > 0 ? '部分正确' : '未答对';
     const line = (i) => `<div class="result-line"><b>玩家 ${i + 1}：</b>${esc(selectionText(q, g.submitted[i] ? g.submitted[i].selection : null))} · ${badge(results[i])} · +${fmt(results[i].score)}</div>`;
-    const damageLine = loser === null
-      ? '本轮双方得分相同，没有造成伤害。'
-      : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（分差 × ${DUO_DAMAGE_FACTOR}）${absorbed > 0 ? `，护盾吸收 ${fmt(absorbed)}，实际掉血 ${fmt(hpLoss)}` : ''}。`;
-    const lifeLine = g.duoMode === 'finite' && g.duoHpRule === 'perRound'
-      ? `<div class="result-line"><b>本回合剩余：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])} · <b>累计剩余：</b>${fmt(g.roundTotals[0])} : ${fmt(g.roundTotals[1])}</div>`
-      : `<div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])}${g.shield[0] ? `（盾 ${fmt(g.shield[0])}）` : ''} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])}${g.shield[1] ? `（盾 ${fmt(g.shield[1])}）` : ''}</div>`;
+    const damageLine = !isInfinite
+      ? '有限回合采用累计加分赛：本轮得分直接累计，不扣血，也没有加倍机制。'
+      : loser === null
+        ? '本轮双方得分相同，没有造成伤害。'
+        : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（分差 ${fmt(scoreDiff)} × 伤害倍率 ${mult.toFixed(1)}）${absorbed > 0 ? `，护盾吸收 ${fmt(absorbed)}，实际掉血 ${fmt(hpLoss)}` : ''}。`;
+    const lifeLine = isInfinite
+      ? `<div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])}${g.shield[0] ? `（盾 ${fmt(g.shield[0])}）` : ''} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])}${g.shield[1] ? `（盾 ${fmt(g.shield[1])}）` : ''}</div>`
+      : `<div class="result-line"><b>累计总分：</b>玩家 1 ${fmt(g.scores[0])} · 玩家 2 ${fmt(g.scores[1])}</div>`;
     let nextLabel = '下一回合';
     let nextAction = advanceDuoRound;
     if (over) { nextLabel = '查看战报'; nextAction = finishDuo; }
-    else if (g.duoMode === 'infinite' && roundNumber % 5 === 0) { nextLabel = '领取奖励'; nextAction = showDuoReward; }
+    else if (isInfinite && roundNumber % 5 === 0) { nextLabel = '领取奖励'; nextAction = showDuoReward; }
     const en = answerEn(q);
     const html = `<div class="modal-card">
-      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(duoModeTitle(g))} · ${esc(diffShort(g.difficulty))}</span></div>
+      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(duoModeTitle(g))}${isInfinite ? ` · 伤害 ×${mult.toFixed(1)}` : ''} · ${esc(diffShort(g.difficulty))}</span></div>
       <h2 class="result-answer">${esc(answerText(q))}</h2>
       ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
+      ${correctImageRevealHTML(q, { perfect: results[0].perfect && results[1].perfect })}
       ${line(0)}
       ${line(1)}
       <div class="result-score-grid">
         <div class="score-cell accent"><span>玩家 1 得分</span><b>${fmt(results[0].score)}</b></div>
         <div class="score-cell accent"><span>玩家 2 得分</span><b>${fmt(results[1].score)}</b></div>
-        <div class="score-cell ${damage > 0 ? 'bad' : ''}"><span>本回合伤害</span><b>${fmt(damage)}</b></div>
+        <div class="score-cell ${damage > 0 ? 'bad' : ''}"><span>${isInfinite ? '本回合伤害' : '本回合分差'}</span><b>${fmt(isInfinite ? damage : scoreDiff)}</b></div>
       </div>
       ${lifeLine}
       <div class="result-line"><span class="result-note">${damageLine}</span></div>
@@ -2643,10 +2767,6 @@
     g.currentQuestion = null;
     g._completing = false;
     g._answered = false;
-    if (g.duoMode === 'finite' && g.duoHpRule === 'perRound') {
-      g.hp = [g.maxHp[0], g.maxHp[1]];
-      g.shield = [0, 0];
-    }
     renderDuoQuestion();
   }
 
@@ -2710,33 +2830,27 @@
   function finishDuo() {
     const g = active;
     if (!g || g.mode !== 'duo') return;
-    const independent = g.duoMode === 'finite' && g.duoHpRule === 'perRound';
-    const left = independent ? g.roundTotals.slice() : g.hp.slice();
+    const finite = g.duoMode === 'finite';
     const dead = [g.hp[0] <= 0, g.hp[1] <= 0];
     let winner;
-    if (independent) {
-      if (left[0] > left[1]) winner = '玩家 1 获胜';
-      else if (left[1] > left[0]) winner = '玩家 2 获胜';
-      else if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
+    if (finite) {
+      if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
       else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
       else winner = '平局';
     } else if (dead[0] && dead[1]) winner = '平局';
     else if (dead[0]) winner = '玩家 2 获胜';
     else if (dead[1]) winner = '玩家 1 获胜';
-    else if (left[0] > left[1]) winner = '玩家 1 获胜';
-    else if (left[1] > left[0]) winner = '玩家 2 获胜';
+    else if (g.hp[0] > g.hp[1]) winner = '玩家 1 获胜';
+    else if (g.hp[1] > g.hp[0]) winner = '玩家 2 获胜';
     else if (g.scores[0] > g.scores[1]) winner = '玩家 1 获胜';
     else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
     else winner = '平局';
     const modeTitle = duoModeTitle(g);
-    const sub = g.duoMode === 'infinite'
-      ? `共 ${g.rounds.length} 回合 · 一直战到一方生命归零`
-      : independent
-        ? `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 每回合独立结算`
-        : `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 生命累计`;
-    const lifeLabel = independent ? '累计剩余生命' : '剩余生命';
-    const detail = independent
-      ? `玩家 1 累计剩余生命 <b>${fmt(left[0])}</b>，玩家 2 累计剩余生命 <b>${fmt(left[1])}</b>。`
+    const sub = finite
+      ? `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 累计加分赛，总分高者胜`
+      : `共 ${g.rounds.length} 回合 · 3,000 血，第 6 回合起伤害加倍`;
+    const detail = finite
+      ? `玩家 1 总分 <b>${fmt(g.scores[0])}</b>，玩家 2 总分 <b>${fmt(g.scores[1])}</b>。有限回合按累计加分判定，不扣血。`
       : `玩家 1 剩余生命 <b>${fmt(g.hp[0])}</b> / ${fmt(g.maxHp[0])}，玩家 2 剩余生命 <b>${fmt(g.hp[1])}</b> / ${fmt(g.maxHp[1])}。`;
     active = null;
     setView(`${pageBarHTML('双人同屏', '战报')}
@@ -2747,7 +2861,7 @@
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(g.scores[0])}</span><span class="label">玩家 1 总分</span></div>
           <div class="metric accent"><span class="value">${fmt(g.scores[1])}</span><span class="label">玩家 2 总分</span></div>
-          <div class="metric"><span class="value">${fmt(left[0])} : ${fmt(left[1])}</span><span class="label">${lifeLabel}</span></div>
+          <div class="metric">${finite ? `<span class="value">${fmt(g.rounds.length)}</span><span class="label">完成回合</span>` : `<span class="value">${fmt(g.hp[0])} : ${fmt(g.hp[1])}</span><span class="label">剩余生命</span>`}</div>
         </div>
         <div class="rule-card">${detail}</div>
         <div class="summary-actions">
@@ -3055,7 +3169,15 @@
         seen.add(id); return true;
       }).slice(0, 300);
     }
-    if (data.dailyRecords && typeof data.dailyRecords === 'object') dailyRecords = data.dailyRecords;
+    if (data.dailyRecords && typeof data.dailyRecords === 'object') {
+      // Keep local daily results that have not reached the cloud yet (e.g. browser reloaded
+      // right after finishing). Remote wins when both sides have the same day|mode key.
+      const merged = Object.assign({}, data.dailyRecords);
+      for (const key of Object.keys(dailyRecords)) {
+        if (!merged[key]) merged[key] = dailyRecords[key];
+      }
+      dailyRecords = merged;
+    }
     normalizeDailyRecords();
     if (data.towerBest && typeof data.towerBest === 'object') {
       towerBest = { bestFloor: Number(data.towerBest.bestFloor) || 0, at: data.towerBest.at || 0 };
