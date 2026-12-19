@@ -65,13 +65,12 @@ img { max-width: 100%; display: block; }
 .text-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .pill-btn {
   display: inline-flex; align-items: center; gap: 7px;
-  border: 1.5px solid var(--hair); background: var(--paper); border-radius: 999px;
-  padding: 7px 14px; font-size: 13px; font-weight: 800; cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: background .15s ease, color .15s ease, transform .15s ease, border-color .15s ease;
+  border: 1.5px solid var(--hair); background: var(--paper); border-radius: 10px;
+  padding: 7px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
 }
 .pill-btn svg { width: 15px; height: 15px; }
-.pill-btn:hover { background: var(--paper-2); border-color: #d8c7b2; transform: translateY(-1px); }
+.pill-btn:hover { background: var(--paper-2); border-color: #d8c7b2; }
 
 /* ---------- home ---------- */
 .difficulty-panel {
@@ -80,7 +79,7 @@ img { max-width: 100%; display: block; }
   padding: 13px 16px; margin-bottom: 22px; box-shadow: var(--shadow);
 }
 .difficulty-panel .hint { font-size: 13px; color: var(--muted); margin-left: 10px; }
-.diff-seg { display: inline-flex; border: 1.5px solid var(--hair); border-radius: 999px; overflow: hidden; background: var(--paper); flex: none; box-shadow: 0 1px 2px rgba(60, 42, 20, .05); }
+.diff-seg { display: inline-flex; border: 1.5px solid var(--hair); border-radius: 10px; overflow: hidden; background: var(--paper); flex: none; }
 .diff-btn { border: 0; background: transparent; padding: 6px 13px; cursor: pointer; font-size: 12px; font-weight: 800; color: var(--muted); }
 .diff-btn + .diff-btn { border-left: 1.5px solid var(--hair); }
 .diff-btn.active { background: var(--ink); color: var(--bg); }
@@ -100,8 +99,8 @@ img { max-width: 100%; display: block; }
 .bank-summary { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
 
 .home-guide {
-  display: grid; gap: 7px; margin-bottom: 18px; padding: 12px 16px;
-  border: 1px solid var(--hair); border-radius: var(--radius); background: var(--paper-2);
+  display: grid; gap: 7px; margin-bottom: 18px; padding: 10px 0;
+  border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair);
   color: var(--muted); font-size: 13px; line-height: 1.5;
 }
 .home-guide div { display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: baseline; }
@@ -111,19 +110,18 @@ img { max-width: 100%; display: block; }
 .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-content: start; }
 .menu-card {
   position: relative; display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start;
-  gap: 18px; min-height: 186px; padding: 26px 28px; text-align: left;
-  border: 1.5px solid var(--hair); border-radius: 18px; background: var(--paper);
-  box-shadow: var(--shadow);
-  color: var(--ink); cursor: pointer; transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease;
+  gap: 12px; min-height: 124px; padding: 20px 24px; text-align: left;
+  border: 1.5px solid var(--hair); border-radius: 12px; background: var(--paper);
+  color: var(--ink); cursor: pointer; transition: border-color .16s ease, background .16s ease;
   outline: 0;
 }
-.menu-card.wide { grid-column: 1 / -1; min-height: 150px; }
-.menu-card:hover, .menu-card:focus-visible { border-color: #d6c4ad; transform: translateY(-2px); box-shadow: 0 1px 2px rgba(60, 42, 20, .06), 0 20px 40px -24px rgba(60, 42, 20, .5); }
-.menu-card:active { transform: translateY(-1px); }
+.menu-card.wide { grid-column: 1 / -1; min-height: 108px; }
+.menu-card:hover, .menu-card:focus-visible { border-color: #d6c4ad; background: var(--paper-2); }
+.menu-card:active { background: #eee5d7; }
 .card-icon { width: 38px; height: 38px; flex: none; display: grid; place-items: center; }
 .card-icon svg { width: 30px; height: 30px; }
-.card-title { display: block; margin-top: auto; font-size: 30px; font-weight: 900; letter-spacing: -.2px; line-height: 1.15; }
-.menu-card.wide .card-title { font-size: 32px; }
+.card-title { display: block; font-size: 24px; font-weight: 800; letter-spacing: -.2px; line-height: 1.15; }
+.menu-card.wide .card-title { font-size: 27px; }
 .card-status { display: block; font-size: 12px; font-weight: 700; color: var(--muted); }
 
 .home-foot { margin-top: 28px; padding-top: 13px; border-top: 1px solid var(--hair); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; color: var(--muted); font-size: 12px; }
@@ -133,15 +131,15 @@ img { max-width: 100%; display: block; }
 /* ---------- buttons ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  border: 1.5px solid var(--hair); border-radius: 999px; padding: 9px 18px;
-  background: var(--paper); color: var(--ink); font-weight: 800; font-size: 14px; cursor: pointer;
-  transition: transform .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease, border-color .15s ease;
+  border: 1.5px solid var(--hair); border-radius: 10px; padding: 9px 18px;
+  background: var(--paper); color: var(--ink); font-weight: 700; font-size: 14px; cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
   text-decoration: none;
 }
-.btn:hover { transform: translateY(-1px); border-color: #d8c7b2; box-shadow: 0 8px 20px -14px rgba(60, 42, 20, .35); }
+.btn:hover { border-color: #d8c7b2; background: var(--paper-2); }
 .btn.primary { background: var(--ink); color: var(--bg); }
 .btn.primary:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary { box-shadow: 0 8px 20px -14px rgba(60, 42, 20, .4); }
+
 .btn.soft { background: var(--paper-2); }
 .btn.danger { color: var(--red); border-color: var(--red); }
 .btn.small { font-size: 12px; padding: 6px 13px; }
@@ -470,9 +468,9 @@ img { max-width: 100%; display: block; }
   .top-actions { gap: 4px; }
   .topbar .text-btn { padding: 5px 6px; font-size: 12px; }
   .menu-grid { grid-template-columns: 1fr; }
-  .menu-card, .menu-card.wide { min-height: 152px; padding: 20px 22px; }
-  .menu-card .card-title { font-size: 26px; }
-  .menu-card.wide .card-title { font-size: 28px; }
+  .menu-card, .menu-card.wide { min-height: 112px; padding: 18px 20px; }
+  .menu-card .card-title { font-size: 22px; }
+  .menu-card.wide .card-title { font-size: 24px; }
   .play-layout { grid-template-columns: 1fr; gap: 14px; }
   .stage-img { max-height: 45vh; }
   .options { grid-template-columns: 1fr; }
