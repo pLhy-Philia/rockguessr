@@ -64,6 +64,7 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
   const imgSrc = (src) => IMG_MAP[src] || src;
+  const WEEKLY = Array.isArray(BANK.weekly) ? BANK.weekly.slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))) : [];
   const CAT_LABEL = { mineral: '矿物', rock: '岩石', structure: '地质构造', fossil: '古生物', weather: '大气与天气', meteorite: '陨石', map: '读图实践', knowledge: '地科奥赛', all: '全部', wrong: '错题本' };
   const VARIANT_LABEL = {
     id: '看图识别', formula: '化学成分', hardness: '莫氏硬度', streak: '条痕', crystal: '晶系',
@@ -314,6 +315,7 @@
     tower: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21h16M6 21V10l6-6 6 6v11"/><path d="M9.5 21v-5h5v5M9 11h.01M15 11h.01M12 8.5V12"/></svg>',
     duo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17.2" cy="9.2" r="2.4"/><path d="M17.2 14.2c2.4 0 4.2 1.7 4.2 4.2"/></svg>',
     training: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5c3.2-.8 5.2-.3 8 1.5 2.8-1.8 4.8-2.3 8-1.5v13c-3.2-.8-5.2-.3-8 1.5-2.8-1.8-4.8-2.3-8-1.5Z"/><path d="M12 7v13M7 9.4h2M15 9.4h2"/></svg>',
+    weekly: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h11.5L20 8v11.5H5Z"/><path d="M16 4.5V8h4M8 11h8M8 14.5h8M8 18h5"/></svg>',
     stats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 21c0-3.8 3.1-6.4 7.5-6.4s7.5 2.6 7.5 6.4"/></svg>',
   };
@@ -407,6 +409,11 @@
         <div class="card-title">训练场</div>
         ${wrongN ? `<div class="card-status">错题 ${fmt(wrongN)} 道</div>` : ''}
       </div>
+      <div class="menu-card wide" role="button" tabindex="0" data-mode="weekly">
+        <span class="card-icon">${ICONS.weekly}</span>
+        <div class="card-title">地科周报</div>
+        ${WEEKLY.length ? `<div class="card-status">最新 · ${esc(WEEKLY[0].date || '')} · ${esc(WEEKLY[0].title || '')}</div>` : '<div class="card-status">每周一更新 · 地科新闻 / 知识 / 照片</div>'}
+      </div>
     </main>
     ${footHTML()}`;
   }
@@ -436,6 +443,7 @@
     else if (mode === 'tower') showTowerIntro();
     else if (mode === 'duo') showDuoIntro();
     else if (mode === 'training') showTrainingSetup();
+    else if (mode === 'weekly') openWeeklyModal();
   }
 
   function showHome() {
@@ -3467,6 +3475,63 @@
       logout.textContent = '正在退出…';
       await logoutAccount();
     });
+  }
+
+  // ------------------------------------------------------------
+  // weekly dispatches
+  // ------------------------------------------------------------
+  function weeklyImageHTML(item) {
+    const im = item && item.image;
+    if (!im || !im.src) return '';
+    const lic = im.licenseUrl
+      ? `<a href="${esc(im.licenseUrl)}" target="_blank" rel="noopener">${esc(im.license || '许可')}</a>`
+      : esc(im.license || '许可');
+    const imgSource = im.sourceUrl
+      ? `<a href="${esc(im.sourceUrl)}" target="_blank" rel="noopener">${esc(im.sourceName || '来源')}</a>`
+      : esc(im.sourceName || '');
+    return `<figure class="weekly-figure">
+      <img src="${imgSrc(im.src)}" alt="${esc(im.alt || '')}" loading="lazy">
+      <figcaption>${esc(im.caption || '')}${im.caption ? ' · ' : ''}图：${esc(im.author || '')} · ${lic}${imgSource ? ' · ' + imgSource : ''}</figcaption>
+    </figure>`;
+  }
+
+  function weeklyEntryHTML(item, open) {
+    const body = (Array.isArray(item.body) ? item.body : [item.body]).filter(Boolean)
+      .map((p) => `<p>${esc(p)}</p>`).join('');
+    const tags = (Array.isArray(item.tags) ? item.tags : []).map((t) => `<span>${esc(t)}</span>`).join('');
+    const source = item.sourceUrl
+      ? `<a href="${esc(item.sourceUrl)}" target="_blank" rel="noopener">${esc(item.sourceName || '来源')}</a>`
+      : esc(item.sourceName || '');
+    return `<details class="weekly-item" ${open ? 'open' : ''}>
+      <summary>
+        <span class="weekly-meta"><b>${esc(dateLabel(item.date))}</b><em>${esc(item.category || '地科')}</em></span>
+        <span class="weekly-title">${esc(item.title || '')}</span>
+      </summary>
+      <div class="weekly-body">
+        ${weeklyImageHTML(item)}
+        ${item.summary ? `<p class="weekly-summary">${esc(item.summary)}</p>` : ''}
+        <div class="weekly-copy">${body}</div>
+        <div class="weekly-source">${source ? '来源：' + source : ''}${tags ? `<span class="weekly-tags">${tags}</span>` : ''}</div>
+      </div>
+    </details>`;
+  }
+
+  function openWeeklyModal() {
+    const content = WEEKLY.length
+      ? WEEKLY.map((w, i) => weeklyEntryHTML(w, i === 0)).join('')
+      : '<div class="empty">还没有周报。每周一会有新的地科趣闻。</div>';
+    openModal(`<div class="modal-card wide weekly-modal">
+      <div class="modal-top">
+        <div><div class="section-label">每周更新 · 可查历史</div><h2 class="weekly-heading">地科周报</h2></div>
+        <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+      </div>
+      <p class="weekly-intro">一条地图上看不到的地球故事：新闻、知识、历史或一张值得多看两眼的照片。内容均注明来源；图片只使用开放许可，或由本栏目自己制作。</p>
+      <div class="weekly-list">${content}</div>
+      <div class="modal-actions">
+        <span class="weekly-footnote">每周一更新 · 往期内容会保留在这里</span>
+        <button class="btn primary" type="button" data-modal-close>关闭</button>
+      </div>
+    </div>`, { dismissible: true });
   }
 
   // ------------------------------------------------------------
