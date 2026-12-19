@@ -336,7 +336,7 @@
     return `<footer class="home-foot">
       <span>${fmt(c.specimens)} 个图像母题 · ${fmt(c.questions)} 道题（含 ${fmt(c.knowledge)} 道地科奥赛题）</span><span class="dot"></span>
       <a href="#" id="footCredits">图片来源</a>
-      ${IS_OFFLINE_BUILD ? '' : '<span class="dot"></span><a href="https://github.com/pLhy-Philia/rockguessr/releases/latest/download/rockguessr.html" target="_blank" rel="noopener">离线版</a>'}
+      ${IS_OFFLINE_BUILD ? '' : '<span class="dot"></span><a href="offline.html">离线版</a>'}
     </footer>`;
   }
 

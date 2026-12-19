@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>离线版 · RockGuessr</title>
+<style>
+  :root { --bg:#f7f3ea; --paper:#fffdf8; --ink:#221d18; --muted:#7b7268; --hair:#e7ddce; --dot:#c8102e; --green:#2f7d54; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--bg); color: var(--ink); font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; line-height: 1.65; }
+  a { color: inherit; }
+  .wrap { max-width: 700px; margin: 0 auto; padding: 28px 22px 60px; }
+  .back { display: inline-block; font-size: 13px; font-weight: 700; color: var(--muted); text-decoration: none; margin-bottom: 42px; }
+  .back:hover { color: var(--ink); }
+  .kicker { margin: 0 0 8px; color: var(--dot); font-size: 12px; font-weight: 800; letter-spacing: 1.5px; }
+  h1 { margin: 0 0 14px; font-size: clamp(34px, 8vw, 54px); line-height: 1.08; letter-spacing: -1px; }
+  .lead { max-width: 560px; margin: 0 0 28px; color: var(--muted); font-size: 15px; }
+  .rule { border: 0; border-top: 1px solid var(--hair); margin: 26px 0; }
+  button { display: inline-flex; align-items: center; justify-content: center; min-width: 210px; border: 1.5px solid var(--ink); border-radius: 10px; padding: 13px 22px; background: var(--ink); color: var(--bg); font: inherit; font-size: 15px; font-weight: 800; cursor: pointer; }
+  button:hover { background: var(--green); border-color: var(--green); }
+  button:disabled { opacity: .55; cursor: wait; }
+  #status { min-height: 26px; margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+  .alt { margin: 24px 0 0; font-size: 12px; color: var(--muted); }
+  .alt a { color: #37678f; word-break: break-all; }
+  .meta { margin-top: 28px; color: var(--muted); font-size: 12px; }
+  .note { margin-top: 26px; padding: 14px 16px; border-left: 3px solid var(--hair); background: var(--paper); font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <a class="back" href="./">← RockGuessr</a>
+  <p class="kicker">离线单文件 · 约 49 MB</p>
+  <h1>把 RockGuessr 带走</h1>
+  <p class="lead">下载一个 HTML 文件，断网也能刷题。题库、图片和解析都在文件里；不需要联网，也不需要安装。</p>
+  <button id="download" type="button">下载离线单文件</button>
+  <p id="status" role="status"></p>
+  <hr class="rule">
+  <p class="alt">如果按钮没有反应，可以打开这个直链并长按“另存为”：<br><a href="https://kcthejkzkafucfbxsixs.supabase.co/storage/v1/object/public/rockguessr/offline/rockguessr.html" target="_blank" rel="noopener">https://kcthejkzkafucfbxsixs.supabase.co/storage/v1/object/public/rockguessr/offline/rockguessr.html</a></p>
+  <div class="note">下载完成后，在文件管理器里点开这个 HTML 文件即可。建议用 Chrome 或系统浏览器打开。离线版不包含账号登录、排行榜和云端同步；记录会保存在这台设备上。</div>
+  <p class="meta">版本 20261219f · 图片与题目来源见页面内“图片来源”</p>
+</main>
+<script>
+(function () {
+  var SOURCE = 'https://kcthejkzkafucfbxsixs.supabase.co/storage/v1/object/public/rockguessr/offline/rockguessr.html';
+  var VERSION = '20261219f';
+  var button = document.getElementById('download');
+  var status = document.getElementById('status');
+  function fmt(n) { return n > 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+  async function start() {
+    button.disabled = true;
+    status.textContent = '正在读取离线文件…';
+    try {
+      var res = await fetch(SOURCE + '?v=' + encodeURIComponent(VERSION), { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var total = Number(res.headers.get('content-length')) || 0;
+      var chunks = [];
+      if (res.body && res.body.getReader) {
+        var reader = res.body.getReader();
+        var got = 0;
+        while (true) {
+          var part = await reader.read();
+          if (part.done) break;
+          chunks.push(part.value);
+          got += part.value.length;
+          status.textContent = total ? '正在下载… ' + fmt(got) + ' / ' + fmt(total) : '正在下载… ' + fmt(got);
+        }
+      } else {
+        chunks.push(await res.arrayBuffer());
+      }
+      var blob = new Blob(chunks, { type: 'text/html' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'RockGuessr-' + VERSION + '-单文件.html';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      status.textContent = '已开始保存，请在“下载”里查看。';
+    } catch (err) {
+      status.textContent = '下载失败：' + (err && err.message ? err.message : '网络不可用') + '。可尝试上面的直链。';
+    } finally {
+      button.disabled = false;
+    }
+  }
+  button.addEventListener('click', start);
+})();
+</script>
+</body>
+</html>
