@@ -1315,7 +1315,7 @@
       </div>
       ${opts.hudHTML || ''}
       <div class="play-layout ${hasMedia ? '' : 'no-media'}">
-        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>${q.image ? '<div class="stage-hint">地图题：双指放大可看细节</div>' : ''}` : ''}
+        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>${q.image ? '<div class="stage-hint">读图题：双指放大可看细节</div>' : ''}` : ''}
         <div class="qa-panel">
           ${promptHtml}
           <div class="answer-zone" id="answerZone"><div class="zone-loading">${hasMedia ? '图片加载中…' : '准备题目中…'}</div></div>
