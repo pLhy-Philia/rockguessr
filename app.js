@@ -270,11 +270,19 @@
     }
     cleanups = [];
   }
+  function siteCreditHTML() {
+    return `<footer class="site-credit" aria-label="制作信息">
+      <span>Inspired by <a href="https://zpw-bth.github.io/BioGuessr/index.html" target="_blank" rel="noopener">zpw-bth</a></span>
+      <span>produced by plhy-Philia&nbsp;&nbsp;zpw-bth</span>
+      <span>访问兄弟网站：<a href="https://plhy-philia.github.io/ldwxs/" target="_blank" rel="noopener">LuDao文学社</a></span>
+      <span>联系制作者：<a href="mailto:eco22019@qq.com">eco22019@qq.com</a></span>
+    </footer>`;
+  }
   function setView(html) {
     navToken += 1;
     clearCleanups();
     closeModal();
-    app.innerHTML = html;
+    app.innerHTML = html + siteCreditHTML();
     window.scrollTo(0, 0);
     return navToken;
   }

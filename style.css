@@ -127,6 +127,9 @@ img { max-width: 100%; display: block; }
 .home-foot { margin-top: 28px; padding-top: 13px; border-top: 1px solid var(--hair); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; color: var(--muted); font-size: 12px; }
 .home-foot .dot { width: 4px; height: 4px; background: var(--faint); border-radius: 50%; }
 .home-foot a { color: var(--muted); text-underline-offset: 3px; }
+.site-credit { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hair); display: grid; gap: 5px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.site-credit a { color: var(--muted); text-underline-offset: 3px; }
+.site-credit a:hover { color: var(--ink); }
 
 /* ---------- buttons ---------- */
 .btn {
