@@ -82,7 +82,7 @@
     const legacyKnowledge = loadJson(K.knowledgeMode, false) === true;
     bankPrefs = { image: true, olympiad: legacyKnowledge };
   }
-  bankPrefs = { image: bankPrefs.image !== false, olympiad: !!bankPrefs.olympiad };
+  bankPrefs = { image: bankPrefs.image !== false, olympiad: !!bankPrefs.olympiad, examOnly: bankPrefs.examOnly === true };
   if (!bankPrefs.image && !bankPrefs.olympiad) bankPrefs.image = true;
   let recentBaseList = loadJson(K.recentBases, []);
   if (!Array.isArray(recentBaseList)) recentBaseList = [];
@@ -144,8 +144,14 @@
       .filter((cat) => cat !== 'knowledge')
       .flatMap((cat) => catalog[cat]);
   }
+  const officialExamBaseIds = new Set(
+    BANK.questions
+      .filter((q) => q.category === 'knowledge' && q.officialExam)
+      .map((q) => q.baseId),
+  );
   function knowledgeBankBaseIds() {
-    return (catalog.knowledge || []).slice();
+    const all = (catalog.knowledge || []).slice();
+    return bankPrefs.examOnly ? all.filter((id) => officialExamBaseIds.has(id)) : all;
   }
   function bankBaseIds(bank) {
     if (bank === 'olympiad') return knowledgeBankBaseIds();
@@ -182,16 +188,19 @@
   function saveBankPrefs() { saveJson(K.bankPrefs, bankPrefs); }
   function bankSelectorHTML() {
     const mode = bankModeFromPrefs();
+    const examNote = bankPrefs.examOnly ? 'CESO/IESO 预决赛真题' : '';
     const note = mode === 'mixed'
-      ? '两个题库混合抽题'
+      ? (examNote ? '图片猜谜 + 地科奥赛真题混合抽题' : '两个题库混合抽题')
       : mode === 'olympiad'
-        ? '当前只抽地科奥赛题'
+        ? (examNote ? '当前只抽地科奥赛真题' : '当前只抽地科奥赛题')
         : '当前只抽图片猜谜题';
+    const officialCount = Number((BANK.counts && BANK.counts.officialExams) || 0);
     return `<div class="bank-panel" role="group" aria-label="题库选择">
       <div class="bank-panel-title">题库</div>
       <div class="bank-checks">
         <label class="bank-check"><input type="checkbox" data-bank="image" ${bankPrefs.image ? 'checked' : ''}><span>图片猜谜</span><em>${fmt(questionCountForBank('image'))} 题</em></label>
         <label class="bank-check"><input type="checkbox" data-bank="olympiad" ${bankPrefs.olympiad ? 'checked' : ''}><span>地科奥赛练习</span><em>${fmt(questionCountForBank('olympiad'))} 题</em></label>
+        ${bankPrefs.olympiad ? `<label class="bank-check bank-check-sub"><input type="checkbox" data-bank="examOnly" ${bankPrefs.examOnly ? 'checked' : ''}><span>只做真题</span><em>CESO / IESO 预赛、决赛 · ${fmt(officialCount)} 题</em></label>` : ''}
       </div>
       <div class="bank-summary">${note} · 至少保留一个题库</div>
     </div>`;
@@ -199,8 +208,9 @@
   function bindBankSelector(onChange) {
     $$('input[data-bank]', app).forEach((cb) => {
       cb.addEventListener('change', () => {
-        const next = Object.assign({}, bankPrefs, { [cb.getAttribute('data-bank')]: cb.checked });
-        if (!next.image && !next.olympiad) {
+        const key = cb.getAttribute('data-bank');
+        const next = Object.assign({}, bankPrefs, { [key]: cb.checked });
+        if (key !== 'examOnly' && !next.image && !next.olympiad) {
           cb.checked = true;
           const summary = $('.bank-summary', app);
           if (summary) summary.textContent = '至少保留一个题库';
@@ -1433,10 +1443,11 @@
     return changed;
   }
   function dailyBankOrder(kind) {
-    const cacheKey = kind + '|' + (BANK.version || '');
+    const examKey = kind === 'olympiad' && bankPrefs.examOnly ? '|exam' : '';
+    const cacheKey = kind + '|' + (BANK.version || '') + examKey;
     if (dailyOrderCache.has(cacheKey)) return dailyOrderCache.get(cacheKey);
     let bases = (kind === 'olympiad' ? knowledgeBankBaseIds() : imageBankBaseIds()).slice().sort();
-    const order = shuffleWith(bases, rng('daily-order-v3|' + kind + '|' + (BANK.version || '')));
+    const order = shuffleWith(bases, rng('daily-order-v3|' + kind + '|' + (BANK.version || '') + examKey));
     dailyOrderCache.set(cacheKey, order);
     return order;
   }
