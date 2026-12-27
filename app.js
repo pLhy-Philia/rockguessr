@@ -1,6 +1,13 @@
 (function () {
   'use strict';
 
+  // Refuse to run inside a hostile frame (GitHub Pages cannot set X-Frame-Options).
+  try {
+    if (window.top !== window.self) window.top.location.replace(window.self.location.href);
+  } catch (_) {
+    document.documentElement.style.display = 'none';
+  }
+
   const BANK = window.RG_BANK;
   const CONFIG = window.RG_CONFIG || {};
   const IMG_MAP = window.RG_IMAGE_MAP || {};
@@ -406,7 +413,7 @@
       title: '地科周报说明',
       body: [
         '一条地图上看不到的地球故事：新闻、知识、历史或一张值得多看两眼的照片。',
-        '内容注明来源；图片只使用开放许可，或由本栏目自己制作。每周一更新，往期会保留。',
+        '内容注明来源；图片只使用开放许可，或由本栏目自己制作。每周一、周四更新，往期会保留。',
       ],
     },
     question: {
@@ -537,7 +544,7 @@
       <div class="menu-card wide" role="button" tabindex="0" data-mode="weekly">
         <span class="card-icon">${ICONS.weekly}</span>
         <div class="card-title">地科周报</div>
-        ${WEEKLY.length ? `<div class="card-status">最新 · ${esc(WEEKLY[0].date || '')} · ${esc(WEEKLY[0].title || '')}</div>` : '<div class="card-status">每周一更新 · 地科新闻 / 知识 / 照片</div>'}
+        ${WEEKLY.length ? `<div class="card-status">最新 · ${esc(WEEKLY[0].date || '')} · ${esc(WEEKLY[0].title || '')}</div>` : '<div class="card-status">每周一、周四更新 · 地科新闻 / 知识 / 照片</div>'}
       </div>
     </main>
     ${footHTML()}`;
@@ -3762,10 +3769,10 @@
   function openWeeklyModal() {
     const content = WEEKLY.length
       ? WEEKLY.map((w, i) => weeklyEntryHTML(w, i === 0)).join('')
-      : '<div class="empty">还没有周报。每周一会有新的地科趣闻。</div>';
+      : '<div class="empty">还没有周报。每周一、周四会有新的地科趣闻。</div>';
     openModal(`<div class="modal-card wide weekly-modal">
       <div class="modal-top">
-        <div><div class="section-label">每周更新 · 可查历史</div><h2 class="weekly-heading">地科周报</h2></div>
+        <div><div class="section-label">每周两期 · 可查历史</div><h2 class="weekly-heading">地科周报</h2></div>
         <div class="modal-top-actions">${helpButtonHTML('weekly')}<button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
       </div>
       <div class="weekly-list">${content}</div>
