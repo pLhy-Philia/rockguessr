@@ -36,6 +36,7 @@
     difficulty: 'rg_difficulty_v1',
     stats: 'rg_stats_v1',
     wrong: 'rg_wrong_v1',
+    wrongNotes: 'rg_wrong_notes_v1',
     daily: 'rg_daily_v1',
     towerSave: 'rg_tower_save_v1',
     towerBest: 'rg_tower_best_v1',
@@ -91,6 +92,7 @@
   duoPrefs = {
     mode: duoPrefs.mode === 'finite' ? 'finite' : 'infinite',
     rounds: Math.max(1, Math.min(100, Number(duoPrefs.rounds) || 6)),
+    rewards: duoPrefs.rewards !== false,
   };
   let authUser = IS_OFFLINE_BUILD ? null : loadJson(K.authUser, null);
   if (!authUser || typeof authUser !== 'object' || !authUser.jwt) authUser = null;
@@ -101,6 +103,8 @@
   let stats = loadStats();
   let wrongBook = loadJson(K.wrong, []);
   if (!Array.isArray(wrongBook)) wrongBook = [];
+  let wrongNotes = loadJson(K.wrongNotes, {});
+  if (!wrongNotes || typeof wrongNotes !== 'object' || Array.isArray(wrongNotes)) wrongNotes = {};
   let dailyRecords = loadJson(K.daily, {});
   if (!dailyRecords || typeof dailyRecords !== 'object') dailyRecords = {};
   let towerBest = loadJson(K.towerBest, { bestFloor: 0 });
@@ -149,6 +153,18 @@
       .filter((q) => q.category === 'knowledge' && q.officialExam)
       .map((q) => q.baseId),
   );
+  const paperBaseIds = new Set(
+    BANK.questions
+      .filter((q) => q.category === 'knowledge' && /^kg-paper-/.test(q.id || ''))
+      .map((q) => q.baseId),
+  );
+  function knowledgeTrainingBaseIds(collection) {
+    const all = (catalog.knowledge || []).slice();
+    if (collection === 'official') return all.filter((id) => officialExamBaseIds.has(id));
+    if (collection === 'paper') return all.filter((id) => paperBaseIds.has(id));
+    if (collection === 'basic') return all.filter((id) => !officialExamBaseIds.has(id) && !paperBaseIds.has(id));
+    return all;
+  }
   function knowledgeBankBaseIds() {
     const all = (catalog.knowledge || []).slice();
     return bankPrefs.examOnly ? all.filter((id) => officialExamBaseIds.has(id)) : all;
@@ -186,23 +202,17 @@
     return pool[weightedIndex(weights, rand)];
   }
   function saveBankPrefs() { saveJson(K.bankPrefs, bankPrefs); }
-  function bankSelectorHTML() {
-    const mode = bankModeFromPrefs();
-    const examNote = bankPrefs.examOnly ? 'CESO/IESO 预决赛真题' : '';
-    const note = mode === 'mixed'
-      ? (examNote ? '图片猜谜 + 地科奥赛真题混合抽题' : '两个题库混合抽题')
-      : mode === 'olympiad'
-        ? (examNote ? '当前只抽地科奥赛真题' : '当前只抽地科奥赛题')
-        : '当前只抽图片猜谜题';
+  function bankSelectorHTML(opts) {
+    const hideExamOnly = !!(opts && opts.hideExamOnly);
     const officialCount = Number((BANK.counts && BANK.counts.officialExams) || 0);
     return `<div class="bank-panel" role="group" aria-label="题库选择">
       <div class="bank-panel-title">题库</div>
       <div class="bank-checks">
         <label class="bank-check"><input type="checkbox" data-bank="image" ${bankPrefs.image ? 'checked' : ''}><span>图片猜谜</span><em>${fmt(questionCountForBank('image'))} 题</em></label>
         <label class="bank-check"><input type="checkbox" data-bank="olympiad" ${bankPrefs.olympiad ? 'checked' : ''}><span>地科奥赛练习</span><em>${fmt(questionCountForBank('olympiad'))} 题</em></label>
-        ${bankPrefs.olympiad ? `<label class="bank-check bank-check-sub"><input type="checkbox" data-bank="examOnly" ${bankPrefs.examOnly ? 'checked' : ''}><span>只做真题</span><em>CESO / IESO 预赛、决赛 · ${fmt(officialCount)} 题</em></label>` : ''}
+        ${bankPrefs.olympiad && !hideExamOnly ? `<label class="bank-check bank-check-sub"><input type="checkbox" data-bank="examOnly" ${bankPrefs.examOnly ? 'checked' : ''}><span>只做真题</span><em>${fmt(officialCount)} 题</em></label>` : ''}
       </div>
-      <div class="bank-summary">${note} · 至少保留一个题库</div>
+      <div class="bank-summary" hidden></div>
     </div>`;
   }
   function bindBankSelector(onChange) {
@@ -213,9 +223,14 @@
         if (key !== 'examOnly' && !next.image && !next.olympiad) {
           cb.checked = true;
           const summary = $('.bank-summary', app);
-          if (summary) summary.textContent = '至少保留一个题库';
+          if (summary) {
+            summary.hidden = false;
+            summary.textContent = '至少保留一个题库';
+          }
           return;
         }
+        const summary = $('.bank-summary', app);
+        if (summary) summary.hidden = true;
         bankPrefs = next;
         saveBankPrefs();
         if (onChange) onChange();
@@ -234,10 +249,7 @@
   function loadStats() { return normalizeStats(loadJson(K.stats, null)); }
   function saveStats() { saveJson(K.stats, stats); }
   function validWrongQuestionIds() {
-    return wrongBook.filter((id) => {
-      const q = questionsById.get(id);
-      return q && questionMatchesBankMode(q);
-    });
+    return wrongBook.filter((id) => questionsById.has(id));
   }
   function addWrong(qid) {
     if (!recordsEnabled()) return;
@@ -323,6 +335,111 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && modal && !modal.hidden && modal.dataset.dismissible === '1') closeModal();
   });
+  document.addEventListener('click', (e) => {
+    const target = e.target instanceof Element ? e.target.closest('[data-help]') : null;
+    if (!target) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openHelp(target.getAttribute('data-help'));
+  });
+
+  const HELP_CONTENT = {
+    home: {
+      title: '使用说明',
+      body: [
+        '<b>题库</b><br>每个模式都可以勾选「图片猜谜」和「地科奥赛练习」。只选一个时只抽对应题库；两个都选时混合抽题。',
+        '<b>只做真题</b><br>勾选后只抽 CESO / IESO 预赛、决赛来源的题。',
+        '<b>记录</b><br>登录后同步错题本、成绩和排行榜；离线单文件只保存在本机。',
+        '<b>模式</b><br>每日挑战：每天 6 题，正式挑战每天一次，往期可练习。<br>无限挑战：逐层答题，答错掉血。<br>双人同屏：无限回合血量对战，或有限回合加分赛。<br>训练场：自选题库和题量，不限时间。',
+      ],
+    },
+    daily: {
+      title: '每日挑战说明',
+      body: [
+        '<b>题目</b><br>每天 6 题，全站同题；答得越快，得分越高。',
+        '<b>次数</b><br>今日正式挑战每天只能完成一次；往期题目可以反复练习，但不计排行榜。',
+        '<b>登录</b><br>线上版登录后才能参加今日正式挑战。',
+      ],
+    },
+    tower: {
+      title: '无限挑战规则',
+      body: [
+        '每层一题，答错按目标分与得分的差扣血；完全答对不扣血。',
+        '初始生命 1500；第 1–50 层基础目标分从 250 逐步升到 650。',
+        '单选题满分 500，分类树和多选标签满分 1000；目标分会按题目满分折算。',
+        '每 5 层选一次奖励，每 10 层额外获得 1 张提示卡。',
+      ],
+    },
+    duo: {
+      title: '双人同屏说明',
+      body: [
+        '<b>无限回合</b><br>初始 3,000 血；每回合按双方分差扣血，第 6 回合起伤害倍率每回合增加 0.5。',
+        '<b>奖励</b><br>每 5 回合双方各选一次强化；可以在设置里关闭，关闭后不再弹出奖励。',
+        '<b>有限回合</b><br>打满指定回合，双方累计得分，总分高者胜；不扣血。',
+        '<b>作答</b><br>两边同时用各自的按键或触屏作答；多选结算会用两种颜色下划线标出两位玩家各自的选项。',
+      ],
+    },
+    training: {
+      title: '训练场说明',
+      body: [
+        '<b>题库</b><br>可分别选择图片猜谜和地科奥赛练习；全选时混合出题。',
+        '<b>地科奥赛题集</b><br>可按「全部 / 奥赛真题 / 前沿科研改编 / 基础知识」筛选。<br>奥赛真题是 CESO / IESO 预赛、决赛来源题；前沿科研改编来自权威论文；基础知识是其余知识题。',
+        '<b>错题本</b><br>可以直接查看、写标注、修改或删除，不再随机抽题。',
+      ],
+    },
+    wrongbook: {
+      title: '错题本说明',
+      body: [
+        '直接查看做错过的题，显示答案和详细解析。',
+        '「我的标注」会自动保存；可以随时修改。',
+        '点「删除」会把这道题从错题本移除。',
+      ],
+    },
+    leaderboard: {
+      title: '排行榜说明',
+      body: [
+        '榜单只统计登录账号。',
+        '每日挑战同一账号、每个题库组合只保留当天第一次成绩。',
+      ],
+    },
+    weekly: {
+      title: '地科周报说明',
+      body: [
+        '一条地图上看不到的地球故事：新闻、知识、历史或一张值得多看两眼的照片。',
+        '内容注明来源；图片只使用开放许可，或由本栏目自己制作。每周一更新，往期会保留。',
+      ],
+    },
+    question: {
+      title: '答题说明',
+      body: [
+        '读图题可以用双指放大看细节。',
+        '分类树要逐级选择；多选标签要选出所有正确项。',
+        '结算页会直接标出每个选项是对是错，以及你和玩家选了哪些。',
+      ],
+    },
+    account: {
+      title: '账号说明',
+      body: [
+        '和 LuDao 共用账号。',
+        '登录后保存错题本、我的记录和排行榜；离线版只保存在本机。',
+      ],
+    },
+  };
+
+  function helpButtonHTML(key) {
+    return `<button class="help-circle" type="button" data-help="${esc(key)}" aria-label="查看详细说明" title="查看详细说明">?</button>`;
+  }
+
+  function openHelp(key) {
+    if (key === 'tower') { openTowerRulesModal(); return; }
+    const help = HELP_CONTENT[key];
+    if (!help) return;
+    openModal(`<div class="modal-card help-modal">
+      <div class="modal-top"><h2 class="help-heading">${help.title}</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+      <div class="help-body">${help.body.map((p) => `<p>${p}</p>`).join('')}</div>
+      <div class="modal-actions"><button class="btn primary" type="button" data-modal-close>知道了</button></div>
+    </div>`, { dismissible: true });
+  }
 
   // ------------------------------------------------------------
   // icons
@@ -344,10 +461,10 @@
   function homeTopbarHTML() {
     const authMode = onlineAuthAvailable();
     if (authMode && !authUser) {
-      return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="pill-btn" id="btnStats" type="button" title="登录或注册">${ICONS.user}<span>登录</span></button></div></header>`;
+      return `<header class="topbar">${brandHTML()}<div class="top-actions">${helpButtonHTML('home')}<button class="pill-btn" id="btnStats" type="button" title="登录或注册">${ICONS.user}<span>登录</span></button></div></header>`;
     }
     const label = authMode && authUser ? esc(authUser.nickname || '我的记录') : '我的记录';
-    return `<header class="topbar">${brandHTML()}<div class="top-actions"><button class="pill-btn" id="btnStats" type="button" title="我的记录">${ICONS.stats}<span>${label}</span></button></div></header>`;
+    return `<header class="topbar">${brandHTML()}<div class="top-actions">${helpButtonHTML('home')}<button class="pill-btn" id="btnStats" type="button" title="我的记录">${ICONS.stats}<span>${label}</span></button></div></header>`;
   }
   function footHTML() {
     const c = BANK.counts || {};
@@ -396,17 +513,7 @@
     const save = records ? loadTowerSave() : null;
     const wrongN = records ? validWrongQuestionIds().length : 0;
     const best = records ? (Number(towerBest.bestFloor) || 0) : 0;
-    const guide = onlineAuthAvailable()
-      ? `<section class="home-guide" aria-label="使用方式">
-          <div><b>两种题库</b><span>图片猜谜 / 地科奥赛练习，每个模式都能勾选；单选一个只抽该题库，全选混合抽题。</span></div>
-          <div><b>记录与排行</b><span>登录后保存错题本、我的记录和排行榜；每日挑战按题库组合分开排行。</span></div>
-        </section>`
-      : `<section class="home-guide" aria-label="使用方式">
-          <div><b>两种题库</b><span>图片猜谜 / 地科奥赛练习，每个模式都能勾选；全选混合抽题。</span></div>
-          <div><b>本机记录</b><span>离线版直接玩，错题本和记录只保存在本机。</span></div>
-        </section>`;
     return `${homeTopbarHTML()}
-    ${guide}
     <main class="menu-grid">
       <div class="menu-card wide" role="button" tabindex="0" data-mode="daily">
         <span class="card-icon">${ICONS.daily}</span>
@@ -719,16 +826,73 @@
     return `<div class="credit">图源：${esc(author)} · ${licHtml} · ${source}</div>`;
   }
 
-  // 反向看图题答错时，把正确的那张图片补给学生，再配合下方解析。
-  function correctImageRevealHTML(q, res) {
-    if (!q || q.type !== 'reverse' || !res || res.perfect) return '';
+  function correctItemMediaHTML(q) {
+    if (!q || (q.type !== 'reverse' && q.type !== 'id')) return '';
     const item = itemsById.get(q.baseId);
     const im = item && item.images && item.images[0];
     if (!item || !im) return '';
-    return `<div class="answer-reveal">
+    const en = answerEn(q);
+    return `<div class="answer-reveal answer-reveal-always">
       <img src="${esc(imgSrc(im.src))}" alt="${esc(item.name)} 的正确图片" draggable="false">
       <div class="answer-reveal-cap">正确答案：${esc(item.name)}</div>
+      ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
     </div>`;
+  }
+
+  function optionSelectedFor(question, selection, index) {
+    if (question.type === 'tag') return Array.isArray(selection) && selection.includes(index);
+    if (question.type === 'prop' || question.type === 'know') return selection === index;
+    return false;
+  }
+
+  function optionIsCorrect(question, index) {
+    if (question.type === 'tag') return !!(question.options[index] && question.options[index].correct);
+    return question.answerIndex === index;
+  }
+
+  function answerUnderlinesHTML(question, index, selections, duo) {
+    if (duo) {
+      const picked = [0, 1].map((p) => optionSelectedFor(question, selections[p], index));
+      if (!picked[0] && !picked[1]) {
+        return '<div class="answer-ulines"><span class="answer-ul none">都未选</span></div>';
+      }
+      return `<div class="answer-ulines">${picked[0] ? '<span class="answer-ul p1">玩家 1</span>' : ''}${picked[1] ? '<span class="answer-ul p2">玩家 2</span>' : ''}</div>`;
+    }
+    const selected = optionSelectedFor(question, selections[0], index);
+    return `<div class="answer-ulines"><span class="answer-ul ${selected ? 'selected' : 'none'}">${selected ? '已选' : '未选'}</span></div>`;
+  }
+
+  function answerReviewHTML(question, selections, opts) {
+    const options = opts || {};
+    const duo = !!options.duo;
+    if (question.type === 'id' || question.type === 'reverse') {
+      return correctItemMediaHTML(question);
+    }
+    if (question.type !== 'prop' && question.type !== 'know' && question.type !== 'tag') return '';
+    const rows = question.options.map((option, index) => {
+      const text = question.type === 'tag'
+        ? String(option && option.text != null ? option.text : '')
+        : String(option == null ? '' : option);
+      const correct = optionIsCorrect(question, index);
+      return `<div class="answer-option">
+        <div class="answer-option-line">
+          <span class="answer-letter">${LETTERS[index] || ''}</span>
+          <span class="answer-text">${esc(text)}</span>
+          <span class="answer-status ${correct ? 'ok' : 'bad'}">${correct ? '正确' : '错误'}</span>
+        </div>
+        ${options.reviewOnly ? '' : answerUnderlinesHTML(question, index, selections, duo)}
+      </div>`;
+    }).join('');
+    return `<div class="answer-review" aria-label="答案与选项">${rows}</div>`;
+  }
+
+  function correctTreePathHTML(q) {
+    if (!q || q.type !== 'id') return '';
+    const item = itemsById.get(q.baseId);
+    if (!item || !item.tree) return '';
+    const nodes = BANK.tree.nodes;
+    const nm = (id) => (nodes[id] && nodes[id].name) || id;
+    return `<div class="result-paths"><div class="path-row"><span class="path-label">正确分类</span>${item.tree.map((id) => `<span class="path-chip good">${esc(nm(id))}</span>`).join('')}</div></div>`;
   }
 
   function treePathsHTML(q, selection, res, diff) {
@@ -765,19 +929,13 @@
     const actionHtml = actions.map((a, i) => (
       `<button class="btn ${a.primary ? 'primary' : ''} ${a.danger ? 'danger' : ''}" type="button" data-act="${i}">${esc(a.label)}</button>`
     )).join('');
-    const en = answerEn(q);
-    const note = opts.note ? `<div class="result-note" style="margin-top:8px">${esc(opts.note)}</div>` : '';
     const paths = opts.showPaths ? treePathsHTML(q, selection, res, diff) : '';
     openModal(`<div class="modal-card">
       <div class="result-head"><span class="badge ${badge.cls}">${badge.label}</span><span class="result-note">${esc(opts.headerRight || '')}</span></div>
-      <h2 class="result-answer">${esc(answerText(q))}</h2>
-      ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
-      ${correctImageRevealHTML(q, res)}
-      <div class="result-line"><b>你的作答：</b>${esc(selectionText(q, selection))}</div>
+      ${answerReviewHTML(q, [selection], { duo: false })}
       ${paths}
       ${cellsHtml ? `<div class="result-score-grid">${cellsHtml}</div>` : ''}
-      ${note}
-      <div class="explain">${esc(q.explanation || '')}</div>
+      ${q.explanation ? `<div class="explain">${esc(q.explanation)}</div>` : ''}
       ${q.source ? `<div class="result-note" style="margin-top:8px">题目来源：${esc(q.source)}</div>` : ''}
       ${itemCreditHTML(q)}
       <div class="modal-actions">${actionHtml}</div>
@@ -999,7 +1157,7 @@
         `<span class="opt-check"></span><span class="opt-text">${esc(o.text)}</span>` +
         `</button>`
       )).join('')}</div>
-      <div class="multi-actions"><button class="btn primary" id="tagSubmit" type="button" disabled>提交答案</button><span class="multi-note">不定项选择，选出所有正确项${keymap ? ' · 左右键勾选，确认键提交' : ''}</span></div>`;
+      <div class="multi-actions"><button class="btn primary" id="tagSubmit" type="button" disabled>提交答案</button></div>`;
       const submit = $('#tagSubmit', container);
       const buttons = $$('.tag-option', container);
       let focus = 0;
@@ -1329,11 +1487,11 @@
       <div class="game-bar">
         <button class="back-btn" id="gameBack" type="button">← 返回</button>
         <div class="game-title">${esc(opts.title)}<small>${esc(opts.subtitle || '')}</small></div>
-        <div class="game-right">${opts.showTimer ? '<span class="timer" id="timerText">0s</span>' : ''}</div>
+        <div class="game-right">${helpButtonHTML('question')}${opts.showTimer ? '<span class="timer" id="timerText">0s</span>' : ''}</div>
       </div>
       ${opts.hudHTML || ''}
       <div class="play-layout ${hasMedia ? '' : 'no-media'}">
-        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>${q.image ? '<div class="stage-hint">读图题：双指放大可看细节</div>' : ''}` : ''}
+        ${hasMedia ? `<div class="stage-card"><img class="stage-img" src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '待识别的图片')}" draggable="false"></div>` : ''}
         <div class="qa-panel">
           ${promptHtml}
           <div class="answer-zone" id="answerZone"><div class="zone-loading">${hasMedia ? '图片加载中…' : '准备题目中…'}</div></div>
@@ -1546,7 +1704,7 @@
     let todayBlock;
     if (rec) {
       todayBlock = `
-        <p class="intro-text">今日已完成 · ${esc(bankModeLabel(completedMode))}。每天只能挑战一次，排行榜按这一次的成绩计算。</p>
+        <div class="inline-status"><span class="badge green">今日已完成</span><span class="badge dark">${esc(bankModeLabel(completedMode))}</span></div>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(rec.score)}</span><span class="label">总分 / ${fmt(rec.maxScore || (rec.total || 6) * 1000)}</span></div>
           <div class="metric"><span class="value">${fmt(rec.correct)} / ${fmt(rec.total)}</span><span class="label">满分命中</span></div>
@@ -1558,14 +1716,12 @@
         </div>`;
     } else if (guestLocked) {
       todayBlock = `
-        <p class="intro-text">线上版未登录只能做往期题目。登录后才能参加今日挑战；每天只能挑战一次。</p>
         <div class="intro-actions">
           <button class="btn primary big" id="btnDailyLogin" type="button">登录后挑战今日</button>
           <button class="btn" id="btnDailyRank" type="button">今日排名</button>
         </div>`;
     } else {
       todayBlock = `
-        <p class="intro-text">每天 6 题，全站同题；每天只能正式挑战一次，排行榜按这一次的成绩计算。答得越快，得分越高。</p>
         <div class="intro-actions">
           <button class="btn primary big" id="btnDailyStart" type="button">开始今日挑战</button>
           <button class="btn" id="btnDailyRank" type="button">今日排名</button>
@@ -1573,11 +1729,11 @@
     }
     const html = `${pageBarHTML('每日挑战', dateLabel(day))}
       <div class="intro-wrap"><div class="intro-card">
-        <h1 class="intro-title">每日挑战</h1>
+        <div class="title-with-help"><h1 class="intro-title">每日挑战</h1>${helpButtonHTML('daily')}</div>
         ${bankSelectorHTML()}
         ${todayBlock}
         <div class="rule-card" style="margin-top:16px">
-          <b>往期练习</b> · 不计排行榜，可以反复做。
+          <b>往期练习</b>
           <div class="duo-finite" style="margin-top:10px">
             <label class="duo-round-row" for="dailyPastDate"><span>选择日期</span><input id="dailyPastDate" type="date" value="${yesterday}" max="${yesterday}"></label>
             <button class="btn" id="btnDailyPast" type="button">做往期题目</button>
@@ -1736,7 +1892,6 @@
           <div class="metric"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">满分命中</span></div>
           <div class="metric"><span class="value">${fmtDuration(summary.durationMs)}</span><span class="label">总用时</span></div>
         </div>
-        ${summary.official ? '<div class="result-note" style="margin-top:10px">每日只允许正式挑战一次，排行榜按这一次的成绩计算。</div>' : ''}
         ${summary.official && record ? '<div class="summary-block"><h3>每日排行榜</h3><div id="dailySubmitArea"></div></div>' : ''}
         <div class="summary-block">
           <div class="summary-actions">
@@ -1761,7 +1916,6 @@
     const cats = ['all'];
     if (bankPrefs.image) cats.push('mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map');
     if (bankPrefs.olympiad) cats.push('knowledge');
-    if (recordsEnabled()) cats.push('wrong');
     return cats;
   }
   function loadTrainingPrefs() {
@@ -1769,18 +1923,21 @@
     const allowed = trainingAllowedCategories();
     const category = allowed.includes(p.category) ? p.category : 'all';
     const count = [10, 20, 30].includes(Number(p.count)) ? Number(p.count) : 20;
-    return { category, count };
+    const knowledgeCollection = ['all', 'official', 'paper', 'basic'].includes(p.knowledgeCollection)
+      ? p.knowledgeCollection : 'all';
+    return { category, count, knowledgeCollection };
   }
   function saveTrainingPrefs(prefs) { saveJson(K.trainingPrefs, prefs); }
 
-  function trainingCategoryCounts() {
+  function trainingCategoryCounts(prefs) {
+    const collection = (prefs && prefs.knowledgeCollection) || 'all';
     const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, map: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
     const cats = [];
     if (bankPrefs.image) cats.push('mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map');
     if (bankPrefs.olympiad) cats.push('knowledge');
     for (const cat of cats) {
       counts[cat] = cat === 'knowledge'
-        ? knowledgeBankBaseIds().length
+        ? knowledgeTrainingBaseIds(collection).length
         : (catalog[cat] || []).length;
       counts.all += counts[cat];
     }
@@ -1789,11 +1946,7 @@
 
   function showTrainingSetup() {
     const prefs = loadTrainingPrefs();
-    const counts = trainingCategoryCounts();
-    if (prefs.category === 'wrong' && counts.wrong === 0) {
-      prefs.category = 'all';
-      saveTrainingPrefs(prefs);
-    }
+    const counts = trainingCategoryCounts(prefs);
     const cats = [{ key: 'all', title: '全部', unit: '题' }];
     if (bankPrefs.image) {
       cats.push(
@@ -1807,25 +1960,39 @@
       );
     }
     if (bankPrefs.olympiad) cats.push({ key: 'knowledge', title: '地科奥赛', unit: '道' });
-    cats.push({ key: 'wrong', title: '错题本', unit: '道' });
+    const collections = [
+      { key: 'all', title: '全部' },
+      { key: 'official', title: '奥赛真题' },
+      { key: 'paper', title: '前沿科研改编' },
+      { key: 'basic', title: '基础知识' },
+    ];
     const html = `${pageBarHTML('训练场')}
       <div class="setup-card">
-        <h1 class="setup-title">训练场</h1>
+        <div class="title-with-help"><h1 class="setup-title">训练场</h1>${helpButtonHTML('training')}</div>
         <div class="difficulty-panel" style="margin-bottom:16px">
           <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
         </div>
-        ${bankSelectorHTML()}
+        ${bankSelectorHTML({ hideExamOnly: true })}
+        ${bankPrefs.olympiad ? `<div class="collection-panel">
+          <div class="collection-title">地科奥赛题集</div>
+          <div class="choice-row collection-row">
+            ${collections.map((c) => `<button class="btn small ${prefs.knowledgeCollection === c.key ? 'primary' : 'soft'}" type="button" data-kcollection="${c.key}">${c.title} · ${fmt(knowledgeTrainingBaseIds(c.key).length)}</button>`).join('')}
+          </div>
+        </div>` : ''}
         <div class="choice-grid cat-grid">
           ${cats.map((c) => {
-            const locked = c.key === 'wrong' && !recordsEnabled();
             return `
-            <button class="choice ${prefs.category === c.key ? 'active' : ''} ${locked ? 'locked' : ''}" type="button" data-cat="${c.key}" data-locked="${locked ? '1' : '0'}" ${c.key === 'wrong' && counts.wrong === 0 && !locked ? 'disabled' : ''}>
-              <span class="choice-count">${locked ? '登录后' : fmt(counts[c.key]) + ' ' + (c.unit || '道')}</span>
+            <button class="choice ${prefs.category === c.key ? 'active' : ''}" type="button" data-cat="${c.key}">
+              <span class="choice-count">${fmt(counts[c.key]) + ' ' + (c.unit || '道')}</span>
               <span class="choice-title">${c.title}</span>
             </button>`;
           }).join('')}
         </div>
+        <button class="wrongbook-entry" id="btnWrongBook" type="button" data-locked="${recordsEnabled() ? '0' : '1'}">
+          <span class="wrongbook-entry-title">错题本</span>
+          <span class="wrongbook-entry-count">${recordsEnabled() ? fmt(counts.wrong) + ' 道 · 查看' : '登录后查看'}</span>
+        </button>
         <div class="choice-row" style="margin-top:16px">
           ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
         </div>
@@ -1839,11 +2006,20 @@
     bindBankSelector(showTrainingSetup);
     $$('[data-cat]', app).forEach((btn) => btn.addEventListener('click', () => {
       if (btn.disabled) return;
-      if (btn.dataset.locked === '1') { openAuth('login', showTrainingSetup); return; }
       prefs.category = btn.getAttribute('data-cat');
       saveTrainingPrefs(prefs);
       showTrainingSetup();
     }));
+    $$('[data-kcollection]', app).forEach((btn) => btn.addEventListener('click', () => {
+      prefs.knowledgeCollection = btn.getAttribute('data-kcollection');
+      saveTrainingPrefs(prefs);
+      showTrainingSetup();
+    }));
+    const wrongBtn = $('#btnWrongBook');
+    if (wrongBtn) wrongBtn.addEventListener('click', () => {
+      if (wrongBtn.dataset.locked === '1') openAuth('login', showWrongBook);
+      else showWrongBook();
+    });
     $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
       prefs.count = Number(btn.getAttribute('data-count'));
       saveTrainingPrefs(prefs);
@@ -1851,13 +2027,81 @@
     }));
     const startBtn = $('#btnTrainingStart');
     if (startBtn) startBtn.addEventListener('click', () => {
-      const qs = buildTrainingQuestions(prefs.category, prefs.count);
+      const qs = buildTrainingQuestions(prefs.category, prefs.count, prefs.knowledgeCollection);
       if (!qs.length) {
         startBtn.textContent = '这个模块暂时没有题目';
         startBtn.disabled = true;
         return;
       }
       startTraining(qs, prefs.category);
+    });
+  }
+
+  function wrongCardHTML(q) {
+    const media = q.type === 'id' || q.type === 'reverse' ? null : questionMedia(q);
+    const image = media
+      ? `<div class="wrong-media"><img src="${esc(imgSrc(media.src))}" alt="${esc(q.imageAlt || '题目图片')}" draggable="false"></div>`
+      : '';
+    const answer = answerReviewHTML(q, [], { reviewOnly: true });
+    const tree = q.type === 'id' ? correctTreePathHTML(q) : '';
+    const meta = [CAT_LABEL[q.category] || '题目', q.topic].filter(Boolean).join(' · ');
+    return `<article class="wrong-card" data-wrong-card="${esc(q.id)}">
+      <div class="wrong-card-head">
+        <span class="wrong-meta">${esc(meta)}</span>
+        <button class="btn small danger" type="button" data-del-wrong="${esc(q.id)}">删除</button>
+      </div>
+      <div class="wrong-prompt">${esc(q.prompt || '')}</div>
+      ${image}
+      <div class="section-label">答案</div>
+      ${answer}
+      ${tree}
+      ${q.explanation ? `<div class="explain">${esc(q.explanation)}</div>` : ''}
+      ${q.source ? `<div class="result-note" style="margin-top:8px">来源：${esc(q.source)}</div>` : ''}
+      ${itemCreditHTML(q)}
+      <label class="wrong-note-label" for="wrong-note-${esc(q.id)}">我的标注</label>
+      <textarea class="wrong-note" id="wrong-note-${esc(q.id)}" data-wrong-note="${esc(q.id)}" rows="2" placeholder="写标注…">${esc(wrongNotes[q.id] || '')}</textarea>
+      <span class="wrong-note-status" aria-live="polite"></span>
+    </article>`;
+  }
+
+  function showWrongBook() {
+    if (!recordsEnabled()) { openAuth('login', showWrongBook); return; }
+    const ids = validWrongQuestionIds();
+    const cards = ids.map((id) => questionsById.get(id)).filter(Boolean).map(wrongCardHTML).join('');
+    setView(`${pageBarHTML('错题本', `${fmt(ids.length)} 道`)}
+      <div class="wrongbook-wrap">
+        <div class="wrongbook-toolbar">
+          <button class="btn soft" id="btnWrongToTraining" type="button">← 训练场</button>
+          ${helpButtonHTML('wrongbook')}
+        </div>
+        ${cards || '<div class="empty">错题本还是空的。</div>'}
+      </div>`);
+    bindPageBack();
+    const toTraining = $('#btnWrongToTraining');
+    if (toTraining) toTraining.addEventListener('click', showTrainingSetup);
+    $$('[data-wrong-note]', app).forEach((ta) => {
+      const status = ta.parentElement ? $('.wrong-note-status', ta.parentElement) : null;
+      ta.addEventListener('input', () => {
+        const qid = ta.getAttribute('data-wrong-note');
+        const value = ta.value.slice(0, 1200);
+        if (value.trim()) wrongNotes[qid] = value;
+        else delete wrongNotes[qid];
+        saveJson(K.wrongNotes, wrongNotes);
+        scheduleCloudSave();
+        if (status) status.textContent = '已保存';
+      });
+    });
+    $$('[data-del-wrong]', app).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const qid = btn.getAttribute('data-del-wrong');
+        if (!window.confirm('从错题本删除这道题？')) return;
+        wrongBook = wrongBook.filter((id) => id !== qid);
+        delete wrongNotes[qid];
+        saveJson(K.wrong, wrongBook);
+        saveJson(K.wrongNotes, wrongNotes);
+        scheduleCloudSave();
+        showWrongBook();
+      });
     });
   }
 
@@ -1884,12 +2128,13 @@
     addRecentBases(picked);
     return out;
   }
-  function buildTrainingQuestions(category, count) {
+  function buildTrainingQuestions(category, count, knowledgeCollection) {
     const rand = rng(String(Date.now()) + '|' + Math.random());
     const n = Math.max(1, Number(count) || 20);
+    const collection = knowledgeCollection || 'all';
     if (category === 'knowledge') {
       if (!bankPrefs.olympiad) return [];
-      return drawTrainingPool(knowledgeBankBaseIds(), n, rand);
+      return drawTrainingPool(knowledgeTrainingBaseIds(collection), n, rand);
     }
     if (category === 'wrong') {
       if (!recordsEnabled()) return [];
@@ -1900,15 +2145,17 @@
       if (bankPrefs.image) banks.push('image');
       if (bankPrefs.olympiad) banks.push('olympiad');
       if (!banks.length) return [];
-      if (banks.length === 1) return drawTrainingPool(bankBaseIds(banks[0]), n, rand);
+      if (banks.length === 1) {
+        return drawTrainingPool(banks[0] === 'olympiad' ? knowledgeTrainingBaseIds(collection) : bankBaseIds(banks[0]), n, rand);
+      }
       const first = Math.ceil(n / 2);
       const imageQs = drawTrainingPool(imageBankBaseIds(), first, rand);
-      const olympiadQs = drawTrainingPool(knowledgeBankBaseIds(), n - first, rand);
+      const olympiadQs = drawTrainingPool(knowledgeTrainingBaseIds(collection), n - first, rand);
       const out = imageQs.concat(olympiadQs);
       if (out.length < n) {
         const missing = n - out.length;
         const moreImage = imageQs.length ? drawTrainingPool(imageBankBaseIds(), missing, rand) : [];
-        const moreOlympiad = moreImage.length < missing ? drawTrainingPool(knowledgeBankBaseIds(), missing - moreImage.length, rand) : [];
+        const moreOlympiad = moreImage.length < missing ? drawTrainingPool(knowledgeTrainingBaseIds(collection), missing - moreImage.length, rand) : [];
         out.push(...moreImage, ...moreOlympiad);
       }
       return shuffleWith(out, rand).slice(0, n);
@@ -1988,7 +2235,6 @@
       <div class="summary-wrap"><div class="summary-card">
         <div class="summary-head"><span class="badge green">本轮完成</span><span class="badge dark">${CAT_LABEL[summary.category] || '全部'}</span></div>
         <h1 class="summary-title">这一组练完了</h1>
-        <p class="summary-sub">${diffShort(difficulty)} · 无时间压力</p>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(summary.correct)} / ${fmt(summary.total)}</span><span class="label">完全正确</span></div>
           <div class="metric"><span class="value">${rate}%</span><span class="label">正确率</span></div>
@@ -1998,16 +2244,14 @@
         </div>
         <div class="summary-actions">
           <button class="btn primary" id="btnTrainAgain" type="button">再练一组</button>
-          ${recordsEnabled() ? `<button class="btn" id="btnTrainWrong" type="button" ${validWrongQuestionIds().length ? '' : 'disabled'}>只练错题</button>` : ''}
+          ${recordsEnabled() ? `<button class="btn" id="btnTrainWrong" type="button">查看错题本</button>` : ''}
         </div>
       </div></div>`);
     bindPageBack();
     const again = $('#btnTrainAgain'); if (again) again.addEventListener('click', showTrainingSetup);
     const wrong = $('#btnTrainWrong');
     if (wrong) wrong.addEventListener('click', () => {
-      const qs = buildTrainingQuestions('wrong', 30);
-      if (qs.length) startTraining(qs, 'wrong');
-      else showTrainingSetup();
+      showWrongBook();
     });
   }
 
@@ -2233,21 +2477,18 @@
     const save = loadTowerSave();
     const html = `${pageBarHTML('无限挑战')}
       <div class="intro-wrap"><div class="intro-card">
-        <h1 class="intro-title">无限挑战</h1>
-        <p class="intro-text">每层一题，答错掉血；每 5 层选一次奖励，每 10 层额外获得提示卡。</p>
+        <div class="title-with-help"><h1 class="intro-title">无限挑战</h1>${helpButtonHTML('tower')}</div>
         ${bankSelectorHTML()}
         ${save ? `<div class="rule-card"><b>上次挑战还在：</b>第 ${fmt(save.floor)} 层，生命 ${fmt(save.hp)} / ${fmt(save.maxHp)}，护盾 ${fmt(save.shield)}，提示卡 ${fmt(Number(save.hints) || 0)} 张 · 题库：${esc(bankModeLabel(save.bankMode || 'image'))}。</div>` : ''}
         <div class="intro-actions">
           ${save ? `<button class="btn primary big" id="btnTowerContinue" type="button">继续上次挑战</button>
             <button class="btn soft" id="btnTowerNew" type="button">重新开始</button>` : `<button class="btn primary big" id="btnTowerStart" type="button">开始挑战</button>`}
-          <button class="btn" id="btnTowerRules" type="button">规则</button>
           <button class="btn" id="btnTowerRank" type="button">挑战榜</button>
         </div>
       </div></div>`;
     setView(html);
     bindPageBack();
     bindBankSelector(showTowerIntro);
-    const rules = $('#btnTowerRules'); if (rules) rules.addEventListener('click', openTowerRulesModal);
     const rank = $('#btnTowerRank'); if (rank) rank.addEventListener('click', () => showLeaderboard('tower', bankModeFromPrefs()));
     const cont = $('#btnTowerContinue'); if (cont) cont.addEventListener('click', continueTower);
     const start = $('#btnTowerStart'); if (start) start.addEventListener('click', () => startTower());
@@ -2346,9 +2587,6 @@
       g.perfectCount += 1;
       g.mitigation += 1;
     }
-    const noteParts = [`生命 ${fmt(g.hp)} / ${fmt(g.maxHp)}`, `护盾 ${fmt(g.shield)}`];
-    if (absorbed > 0) noteParts.push(`护盾吸收了 ${fmt(absorbed)} 点伤害`);
-    if (res.perfect) noteParts.push('完全正确：后续伤害系数再降 0.05');
     let actions;
     if (g.hp <= 0) actions = [{ label: '查看结算', primary: true, onClick: () => finishTower('dead') }];
     else if (g.floor % 5 === 0) actions = [{ label: '领取奖励', primary: true, onClick: showTowerReward }];
@@ -2364,7 +2602,6 @@
         { label: '本层目标', value: target, tone: '' },
         { label: '受到伤害', value: damage, tone: damage > 0 ? 'bad' : '' },
       ],
-      note: noteParts.join(' · '),
       showPaths: true,
       actions,
     });
@@ -2445,13 +2682,12 @@
       <div class="summary-wrap"><div class="summary-card">
         <div class="summary-head"><span class="badge ${info.reason === 'dead' ? 'red' : 'green'}">挑战结束</span><span class="badge dark">固定困难 · ${esc(bankModeLabel(info.bankMode || 'image'))}</span></div>
         <h1 class="summary-title">${esc(title)}</h1>
-        <p class="summary-sub">${info.reason === 'dead' ? '生命耗尽，但已经走到这里了。' : '这一局结束了。'}</p>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(info.floor)}</span><span class="label">到达层数</span></div>
           <div class="metric"><span class="value">${fmt(info.perfectCount)}</span><span class="label">满分命中</span></div>
           <div class="metric"><span class="value">${fmt(info.totalScore)}</span><span class="label">累计得分</span></div>
         </div>
-        <div class="rule-card">${recordsEnabled() ? `本地最高：<b>第 ${fmt(best)} 层</b>。${info.reason === 'dead' ? '下一次，先稳住血量再往上走。' : ''}` : '登录后可保存最高层数与挑战记录。'}</div>
+        <div class="rule-card">${recordsEnabled() ? `本地最高：<b>第 ${fmt(best)} 层</b>` : '登录后可保存最高层数。'}</div>
         <div class="summary-block"><h3>登记到挑战榜</h3><div id="towerSubmitArea"></div></div>
         <div class="summary-block">
           <div class="summary-actions">
@@ -2479,7 +2715,8 @@
     return 1 + DUO_DAMAGE_STEP * Math.max(0, (Number(round) || 1) - DUO_DAMAGE_START_ROUND + 1);
   }
   function duoModeTitle(g) {
-    return g.duoMode === 'infinite' ? '无限回合 · 血量对战' : '有限回合 · 加分赛';
+    if (g.duoMode !== 'infinite') return '有限回合 · 加分赛';
+    return g.rewards === false ? '无限回合 · 血量对战 · 无奖励' : '无限回合 · 血量对战';
   }
   function pickDuoQuestion(g) {
     const kinds = g.bankMode === 'mixed' ? ['image', 'olympiad'] : [g.bankMode === 'olympiad' ? 'olympiad' : 'image'];
@@ -2504,23 +2741,19 @@
     const finite = duoPrefs.mode === 'finite';
     const html = `${pageBarHTML('双人同屏')}
       <div class="intro-wrap"><div class="intro-card">
-        <h1 class="intro-title">双人同屏</h1>
-        <p class="intro-text">两边同时作答。无限回合是 3,000 血对战：伤害按原始分差计算，第 6 回合起每回合增加 0.5 倍伤害；有限回合改为累计加分赛，双方不扣血，总分高者胜。</p>
+        <div class="title-with-help"><h1 class="intro-title">双人同屏</h1>${helpButtonHTML('duo')}</div>
         ${bankSelectorHTML()}
         <div class="duo-mode-grid">
           <button class="choice ${!finite ? 'active' : ''}" type="button" data-duo-mode="infinite">
             <span class="choice-title">无限回合</span>
-            <span class="choice-sub">打到一方生命归零；每 5 回合双方各选一次强化（回复生命 / 护盾 / 生命上限 +200），没有提示卡。</span>
           </button>
           <button class="choice ${finite ? 'active' : ''}" type="button" data-duo-mode="finite">
             <span class="choice-title">有限回合</span>
-            <span class="choice-sub">打满指定回合；双方累计得分，最后总分高者胜；默认 6 回合。</span>
           </button>
         </div>
         ${finite ? `<div class="duo-finite">
           <label class="duo-round-row" for="duoRoundsInput"><span>回合数</span><input id="duoRoundsInput" type="number" min="1" max="100" step="1" value="${duoPrefs.rounds}"><span>（默认 6 回合）</span></label>
-          <p class="duo-rule-note">有限回合只比累计得分：答对得分、答错不得分，不会扣血，也没有加倍机制。</p>
-        </div>` : `<p class="duo-rule-note">伤害 = 分差 × 回合倍率：前 5 回合 1 倍，第 6 回合 1.5 倍，第 7 回合 2 倍，之后每回合再 +0.5。完全公平的回合不会造成伤害。</p>`}
+        </div>` : `<label class="duo-option-row" for="duoRewardsInput"><input id="duoRewardsInput" type="checkbox" ${duoPrefs.rewards !== false ? 'checked' : ''}><span>每 5 回合奖励</span></label>`}
         <div class="difficulty-panel" style="margin:14px 0 16px">
           <div><span class="diff-label">难度</span></div>
           ${difficultySegHTML()}
@@ -2540,6 +2773,11 @@
       saveDuoPrefs();
       showDuoIntro();
     }));
+    const rewardsInput = $('#duoRewardsInput');
+    if (rewardsInput) rewardsInput.addEventListener('change', () => {
+      duoPrefs.rewards = rewardsInput.checked;
+      saveDuoPrefs();
+    });
     const roundsInput = $('#duoRoundsInput');
     if (roundsInput) roundsInput.addEventListener('change', () => {
       const n = Math.max(1, Math.min(100, Math.round(Number(roundsInput.value) || 6)));
@@ -2567,6 +2805,7 @@
       bankMode,
       duoMode: mode,
       duoRounds: rounds,
+      rewards: duoPrefs.rewards !== false,
       index: 0,
       total: rounds,
       currentQuestion: null,
@@ -2610,7 +2849,6 @@
     };
     const playerPanel = (i) => `<section class="duo-player ${i === 0 ? 'p1' : 'p2'}" id="duoPlayer${i}">
       <div class="duo-head"><span class="duo-name">玩家 ${i + 1}</span><span class="duo-status" id="duoStatus${i}">作答中…</span></div>
-      <div class="duo-keyhint">${i === 0 ? 'W A S D 选择 · 空格确认' : '↑ ↓ ← → 选择 · Enter 确认'}</div>
       ${g.duoMode === 'infinite' ? hpPanel(i) : ''}
       <div class="duo-score">${g.duoMode === 'infinite' ? '总分' : '累计得分'} <b>${fmt(g.scores[i])}</b></div>
       <div class="duo-answer" id="duoAnswer${i}"><div class="zone-loading">准备中…</div></div>
@@ -2621,7 +2859,7 @@
       <div class="game-bar">
         <button class="back-btn" id="gameBack" type="button">← 返回</button>
         <div class="game-title">双人同屏<small>${esc(roundLabel)} · ${esc(duoModeTitle(g))}${g.duoMode === 'infinite' ? ` · 伤害 ×${mult.toFixed(1)}` : ''} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</small></div>
-        <div class="game-right"><span class="timer" id="duoTimer">${Math.ceil(g.timeLimit / 1000)}s</span></div>
+        <div class="game-right">${helpButtonHTML('question')}<span class="timer" id="duoTimer">${Math.ceil(g.timeLimit / 1000)}s</span></div>
       </div>
       <div class="duo-board">
         <section class="duo-stage" aria-label="题目">
@@ -2745,36 +2983,21 @@
     const finalFinite = !isInfinite && roundNumber >= g.duoRounds;
     const dead = isInfinite && (g.hp[0] <= 0 || g.hp[1] <= 0);
     const over = isInfinite ? dead : finalFinite;
-    const badge = (res) => res.perfect ? '完全正确' : res.base > 0 ? '部分正确' : '未答对';
-    const line = (i) => `<div class="result-line"><b>玩家 ${i + 1}：</b>${esc(selectionText(q, g.submitted[i] ? g.submitted[i].selection : null))} · ${badge(results[i])} · +${fmt(results[i].score)}</div>`;
-    const damageLine = !isInfinite
-      ? '有限回合采用累计加分赛：本轮得分直接累计，不扣血，也没有加倍机制。'
-      : loser === null
-        ? '本轮双方得分相同，没有造成伤害。'
-        : `玩家 ${loser + 1} 受到 ${fmt(damage)} 点伤害（分差 ${fmt(scoreDiff)} × 伤害倍率 ${mult.toFixed(1)}）${absorbed > 0 ? `，护盾吸收 ${fmt(absorbed)}，实际掉血 ${fmt(hpLoss)}` : ''}。`;
-    const lifeLine = isInfinite
-      ? `<div class="result-line"><b>生命：</b>玩家 1 ${fmt(g.hp[0])} / ${fmt(g.maxHp[0])}${g.shield[0] ? `（盾 ${fmt(g.shield[0])}）` : ''} · 玩家 2 ${fmt(g.hp[1])} / ${fmt(g.maxHp[1])}${g.shield[1] ? `（盾 ${fmt(g.shield[1])}）` : ''}</div>`
-      : `<div class="result-line"><b>累计总分：</b>玩家 1 ${fmt(g.scores[0])} · 玩家 2 ${fmt(g.scores[1])}</div>`;
     let nextLabel = '下一回合';
     let nextAction = advanceDuoRound;
     if (over) { nextLabel = '查看战报'; nextAction = finishDuo; }
-    else if (isInfinite && roundNumber % 5 === 0) { nextLabel = '领取奖励'; nextAction = showDuoReward; }
-    const en = answerEn(q);
+    else if (isInfinite && g.rewards !== false && roundNumber % 5 === 0) { nextLabel = '领取奖励'; nextAction = showDuoReward; }
     const html = `<div class="modal-card">
-      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(duoModeTitle(g))}${isInfinite ? ` · 伤害 ×${mult.toFixed(1)}` : ''} · ${esc(diffShort(g.difficulty))}</span></div>
-      <h2 class="result-answer">${esc(answerText(q))}</h2>
-      ${en ? `<div class="result-en">${esc(en)}</div>` : ''}
-      ${correctImageRevealHTML(q, { perfect: results[0].perfect && results[1].perfect })}
-      ${line(0)}
-      ${line(1)}
-      <div class="result-score-grid">
+      <div class="result-head"><span class="badge dark">第 ${roundNumber} 回合</span><span class="result-note">${esc(duoModeTitle(g))} · ${esc(diffShort(g.difficulty))}</span></div>
+      ${answerReviewHTML(q, [
+        g.submitted[0] ? g.submitted[0].selection : null,
+        g.submitted[1] ? g.submitted[1].selection : null,
+      ], { duo: true })}
+      <div class="result-score-grid two">
         <div class="score-cell accent"><span>玩家 1 得分</span><b>${fmt(results[0].score)}</b></div>
         <div class="score-cell accent"><span>玩家 2 得分</span><b>${fmt(results[1].score)}</b></div>
-        <div class="score-cell ${damage > 0 ? 'bad' : ''}"><span>${isInfinite ? '本回合伤害' : '本回合分差'}</span><b>${fmt(isInfinite ? damage : scoreDiff)}</b></div>
       </div>
-      ${lifeLine}
-      <div class="result-line"><span class="result-note">${damageLine}</span></div>
-      <div class="explain">${esc(q.explanation || '')}</div>
+      ${q.explanation ? `<div class="explain">${esc(q.explanation)}</div>` : ''}
       ${q.source ? `<div class="result-note" style="margin-top:8px">题目来源：${esc(q.source)}</div>` : ''}
       ${itemCreditHTML(q)}
       <div class="modal-actions"><button class="btn primary" type="button" id="duoNextBtn">${nextLabel}</button></div>
@@ -2800,7 +3023,7 @@
   function showDuoReward() {
     const g = active;
     if (!g || g.mode !== 'duo') return;
-    if (g.duoMode !== 'infinite') { advanceDuoRound(); return; }
+    if (g.duoMode !== 'infinite' || g.rewards === false) { advanceDuoRound(); return; }
     const options = (i) => {
       const heal = Math.min(g.maxHp[i] - g.hp[i], Math.round(g.maxHp[i] * 0.2));
       const shieldAdd = Math.min(900 - g.shield[i], 300);
@@ -2814,7 +3037,6 @@
     const html = `<div class="modal-card wide">
       <div class="result-head"><span class="badge green">第 ${fmt(g.index + 1)} 回合通过</span><span class="result-note">每 5 回合奖励</span></div>
       <h2 class="result-answer">双方各选一个强化</h2>
-      <p class="result-note">没有提示卡；奖励只在本局生效。</p>
       <div class="duo-reward-grid">
         ${[0, 1].map((i) => `<section class="duo-reward-card">
           <h3>玩家 ${i + 1}</h3>
@@ -2873,24 +3095,16 @@
     else if (g.scores[1] > g.scores[0]) winner = '玩家 2 获胜';
     else winner = '平局';
     const modeTitle = duoModeTitle(g);
-    const sub = finite
-      ? `共 ${g.rounds.length} / ${g.duoRounds} 回合 · 累计加分赛，总分高者胜`
-      : `共 ${g.rounds.length} 回合 · 3,000 血，第 6 回合起伤害加倍`;
-    const detail = finite
-      ? `玩家 1 总分 <b>${fmt(g.scores[0])}</b>，玩家 2 总分 <b>${fmt(g.scores[1])}</b>。有限回合按累计加分判定，不扣血。`
-      : `玩家 1 剩余生命 <b>${fmt(g.hp[0])}</b> / ${fmt(g.maxHp[0])}，玩家 2 剩余生命 <b>${fmt(g.hp[1])}</b> / ${fmt(g.maxHp[1])}。`;
     active = null;
     setView(`${pageBarHTML('双人同屏', '战报')}
       <div class="summary-wrap"><div class="summary-card">
-        <div class="summary-head"><span class="badge ${winner === '平局' ? 'plain' : 'green'}">对战结束</span><span class="badge dark">${esc(modeTitle)} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</span></div>
+        <div class="summary-head"><span class="badge ${winner === '平局' ? 'plain' : 'green'}">对战结束</span><span class="badge dark">${esc(modeTitle)} · ${esc(diffShort(g.difficulty))} · ${esc(bankModeLabel(g.bankMode))}</span>${helpButtonHTML('duo')}</div>
         <h1 class="summary-title">${esc(winner)}</h1>
-        <p class="summary-sub">${sub}</p>
         <div class="metric-grid">
           <div class="metric accent"><span class="value">${fmt(g.scores[0])}</span><span class="label">玩家 1 总分</span></div>
           <div class="metric accent"><span class="value">${fmt(g.scores[1])}</span><span class="label">玩家 2 总分</span></div>
           <div class="metric">${finite ? `<span class="value">${fmt(g.rounds.length)}</span><span class="label">完成回合</span>` : `<span class="value">${fmt(g.hp[0])} : ${fmt(g.hp[1])}</span><span class="label">剩余生命</span>`}</div>
         </div>
-        <div class="rule-card">${detail}</div>
         <div class="summary-actions">
           <button class="btn primary" id="btnDuoAgain" type="button">再来一局</button>
           <button class="btn" id="btnDuoChange" type="button">修改设置</button>
@@ -3108,7 +3322,6 @@
     const s = seed || {};
     openModal(`<div class="modal-card auth-card">
       <div class="modal-top"><h2 class="auth-title">${isReg ? '注册' : '登录'}</h2><button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
-      <p class="auth-lead">和 LuDao 共用账号；登录后保存错题本、记录和排行榜。</p>
       <form id="authForm" class="auth-form" autocomplete="off" novalidate>
         <label class="field"><span>${isReg ? '昵称' : '账号（昵称或邮箱）'}</span><input name="account" maxlength="${isReg ? 24 : 64}" value="${esc(s.account || '')}" placeholder="${isReg ? '1–24 个字符' : '昵称，或注册时的邮箱'}" required></label>
         <label class="field" id="authEmailRow" ${isReg ? '' : 'hidden'}><span>邮箱（注册必填）</span><input type="email" name="email" maxlength="128" value="${esc(s.email || '')}" placeholder="example@qq.com" novalidate></label>
@@ -3180,6 +3393,7 @@
       v: 1,
       stats,
       wrongBook,
+      wrongNotes,
       dailyRecords,
       towerBest,
       towerSave: loadJson(K.towerSave, null),
@@ -3195,6 +3409,13 @@
         if (typeof id !== 'string' || !questionsById.has(id) || seen.has(id)) return false;
         seen.add(id); return true;
       }).slice(0, 300);
+    }
+    if (data.wrongNotes && typeof data.wrongNotes === 'object' && !Array.isArray(data.wrongNotes)) {
+      const notes = {};
+      for (const [id, value] of Object.entries(data.wrongNotes)) {
+        if (questionsById.has(id) && typeof value === 'string' && value.trim()) notes[id] = value.slice(0, 1200);
+      }
+      wrongNotes = notes;
     }
     if (data.dailyRecords && typeof data.dailyRecords === 'object') {
       // Keep local daily results that have not reached the cloud yet (e.g. browser reloaded
@@ -3215,6 +3436,7 @@
     }
     saveStats();
     saveJson(K.wrong, wrongBook);
+    saveJson(K.wrongNotes, wrongNotes);
     saveJson(K.daily, dailyRecords);
     saveJson(K.towerBest, towerBest);
     loadTowerSave();
@@ -3234,6 +3456,7 @@
 
   function scheduleCloudSave() {
     if (!onlineAuthAvailable() || !authUser) return;
+    saveJson(K.wrongNotes, wrongNotes);
     if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
     cloudSaveTimer = setTimeout(() => {
       cloudSaveTimer = null;
@@ -3255,10 +3478,12 @@
     clearAuthUser();
     stats = normalizeStats(null);
     wrongBook = [];
+    wrongNotes = {};
     dailyRecords = {};
     towerBest = { bestFloor: 0 };
     saveStats();
     saveJson(K.wrong, wrongBook);
+    saveJson(K.wrongNotes, wrongNotes);
     saveJson(K.daily, dailyRecords);
     saveJson(K.towerBest, towerBest);
     LS.removeItem(K.towerSave);
@@ -3366,8 +3591,8 @@
     if (!onlineAuthAvailable()) {
       setView(`${pageBarHTML(isDaily ? '每日挑战' : '无限挑战', '排行榜')}
         <div class="intro-wrap"><div class="intro-card">
-          <h1 class="intro-title">排行榜</h1>
-          <p class="intro-text">排行榜需要联网并登录后查看。</p>
+          <div class="title-with-help"><h1 class="intro-title">排行榜</h1>${helpButtonHTML('leaderboard')}</div>
+          <div class="empty">排行榜需要联网并登录后查看。</div>
         </div></div>`);
       bindPageBack();
       return;
@@ -3385,13 +3610,12 @@
       <div class="leaderboard-wrap"><div class="leaderboard-card">
         <div class="leader-head">
           <div><h1 class="leader-title">${title}</h1><p class="leader-sub">${esc(sub)}</p></div>
-          <div class="leader-actions"><button class="btn small" id="boardRefresh" type="button">刷新</button></div>
+          <div class="leader-actions">${helpButtonHTML('leaderboard')}<button class="btn small" id="boardRefresh" type="button">刷新</button></div>
         </div>
         <div class="choice-row" style="margin:0 0 12px">
           ${['image', 'olympiad', 'mixed'].map((m) => `<button class="btn small ${m === boardMode ? 'primary' : 'soft'}" type="button" data-board-mode="${m}">${bankModeShortLabel(m)}</button>`).join('')}
         </div>
         <div id="boardBody"><div class="loading">正在读取排行榜…</div></div>
-        <div class="board-note">榜单只统计登录账号；每日挑战同一账号每个题库组合只保留当天第一次成绩。</div>
       </div></div>`);
     bindPageBack();
     $$('[data-board-mode]', app).forEach((btn) => btn.addEventListener('click', () => {
@@ -3542,12 +3766,10 @@
     openModal(`<div class="modal-card wide weekly-modal">
       <div class="modal-top">
         <div><div class="section-label">每周更新 · 可查历史</div><h2 class="weekly-heading">地科周报</h2></div>
-        <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+        <div class="modal-top-actions">${helpButtonHTML('weekly')}<button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
       </div>
-      <p class="weekly-intro">一条地图上看不到的地球故事：新闻、知识、历史或一张值得多看两眼的照片。内容均注明来源；图片只使用开放许可，或由本栏目自己制作。</p>
       <div class="weekly-list">${content}</div>
       <div class="modal-actions">
-        <span class="weekly-footnote">每周一更新 · 往期内容会保留在这里</span>
         <button class="btn primary" type="button" data-modal-close>关闭</button>
       </div>
     </div>`, { dismissible: true });
