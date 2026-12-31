@@ -44,6 +44,7 @@
     stats: 'rg_stats_v1',
     wrong: 'rg_wrong_v1',
     wrongNotes: 'rg_wrong_notes_v1',
+    attempted: 'rg_attempted_v1',
     daily: 'rg_daily_v1',
     towerSave: 'rg_tower_save_v1',
     towerBest: 'rg_tower_best_v1',
@@ -112,6 +113,8 @@
   if (!Array.isArray(wrongBook)) wrongBook = [];
   let wrongNotes = loadJson(K.wrongNotes, {});
   if (!wrongNotes || typeof wrongNotes !== 'object' || Array.isArray(wrongNotes)) wrongNotes = {};
+  let attemptedQuestions = loadJson(K.attempted, []);
+  if (!Array.isArray(attemptedQuestions)) attemptedQuestions = [];
   let dailyRecords = loadJson(K.daily, {});
   if (!dailyRecords || typeof dailyRecords !== 'object') dailyRecords = {};
   let towerBest = loadJson(K.towerBest, { bestFloor: 0 });
@@ -119,6 +122,10 @@
 
   const itemsById = new Map(BANK.items.map((it) => [it.id, it]));
   const questionsById = new Map(BANK.questions.map((q) => [q.id, q]));
+  attemptedQuestions = Array.from(new Set(
+    attemptedQuestions.filter((id) => typeof id === 'string' && questionsById.has(id)),
+  )).slice(0, 6000);
+  let attemptedQuestionSet = new Set(attemptedQuestions);
   const byBase = new Map();
   for (const q of BANK.questions) {
     if (!q.baseId) continue;
@@ -271,8 +278,15 @@
       saveJson(K.wrong, wrongBook);
     }
   }
+  function recordAttempt(q) {
+    if (!recordsEnabled() || !q || !q.id || attemptedQuestionSet.has(q.id)) return;
+    attemptedQuestions = [q.id].concat(attemptedQuestions).slice(0, 6000);
+    attemptedQuestionSet.add(q.id);
+    saveJson(K.attempted, attemptedQuestions);
+  }
   function recordAnswerStats(q, res) {
     if (!recordsEnabled()) return;
+    recordAttempt(q);
     stats.total += 1;
     if (res.perfect) stats.correct += 1;
     const cat = q.category || 'fossil';
@@ -392,6 +406,7 @@
         '<b>题库</b><br>可分别选择图片猜谜和地科奥赛练习；全选时混合出题。',
         '<b>地科奥赛题集</b><br>可按「全部 / 奥赛真题 / 前沿科研改编 / 基础知识」筛选。<br>奥赛真题是 CESO / IESO 预赛、决赛来源题；前沿科研改编来自权威论文；基础知识是其余知识题。',
         '<b>错题本</b><br>可以直接查看、写标注、修改或删除，不再随机抽题。',
+        '<b>去除已做题目</b><br>登录并记录答题后可用；任何题库都会跳过本账号已做过的题目。图片题按题目变体计算，同一母题尚未做过的其它变体仍会出现。离线版使用本机记录，仅影响本机。',
       ],
     },
     wrongbook: {
@@ -1631,8 +1646,9 @@
     const idx = ((dayNumber(day) + (Number(salt) || 0)) % order.length + order.length) % order.length;
     return order[idx];
   }
-  function pickQuestionForBase(baseId, rand) {
-    const variants = byBase.get(baseId) || [];
+  function pickQuestionForBase(baseId, rand, filterFn) {
+    let variants = byBase.get(baseId) || [];
+    if (filterFn) variants = variants.filter(filterFn);
     if (!variants.length) return null;
     const weights = variants.map((v) => {
       if (v.type === 'id') return 4;
@@ -1932,20 +1948,30 @@
     const count = [10, 20, 30].includes(Number(p.count)) ? Number(p.count) : 20;
     const knowledgeCollection = ['all', 'official', 'paper', 'basic'].includes(p.knowledgeCollection)
       ? p.knowledgeCollection : 'all';
-    return { category, count, knowledgeCollection };
+    return { category, count, knowledgeCollection, excludeDone: p.excludeDone === true };
   }
   function saveTrainingPrefs(prefs) { saveJson(K.trainingPrefs, prefs); }
 
+  function baseHasUnattemptedQuestion(baseId) {
+    const variants = byBase.get(baseId) || [];
+    return variants.some((q) => !attemptedQuestionSet.has(q.id));
+  }
+
+  function trainingBaseIdsForFilter(baseIds, excludeDone) {
+    if (!excludeDone || !recordsEnabled()) return baseIds;
+    return baseIds.filter(baseHasUnattemptedQuestion);
+  }
+
   function trainingCategoryCounts(prefs) {
     const collection = (prefs && prefs.knowledgeCollection) || 'all';
+    const excludeDone = !!(prefs && prefs.excludeDone && recordsEnabled());
     const counts = { all: 0, mineral: 0, rock: 0, structure: 0, fossil: 0, weather: 0, meteorite: 0, map: 0, knowledge: 0, wrong: validWrongQuestionIds().length };
     const cats = [];
     if (bankPrefs.image) cats.push('mineral', 'rock', 'structure', 'fossil', 'weather', 'meteorite', 'map');
     if (bankPrefs.olympiad) cats.push('knowledge');
     for (const cat of cats) {
-      counts[cat] = cat === 'knowledge'
-        ? knowledgeTrainingBaseIds(collection).length
-        : (catalog[cat] || []).length;
+      const baseIds = cat === 'knowledge' ? knowledgeTrainingBaseIds(collection) : (catalog[cat] || []);
+      counts[cat] = trainingBaseIdsForFilter(baseIds, excludeDone).length;
       counts.all += counts[cat];
     }
     return counts;
@@ -2000,6 +2026,13 @@
           <span class="wrongbook-entry-title">错题本</span>
           <span class="wrongbook-entry-count">${recordsEnabled() ? fmt(counts.wrong) + ' 道 · 查看' : '登录后查看'}</span>
         </button>
+        ${recordsEnabled()
+          ? `<label class="training-exclude" for="trainingExcludeDone">
+              <input id="trainingExcludeDone" type="checkbox" ${prefs.excludeDone ? 'checked' : ''}>
+              <span>去除已做题目</span>
+              <em>已做 ${fmt(attemptedQuestionSet.size)} 道</em>
+            </label>`
+          : '<button class="training-exclude locked" id="btnTrainingExcludeLogin" type="button"><span>去除已做题目</span><em>登录后开放</em></button>'}
         <div class="choice-row" style="margin-top:16px">
           ${[10, 20, 30].map((n) => `<button class="btn ${prefs.count === n ? 'primary' : 'soft'}" type="button" data-count="${n}">${n} 题</button>`).join('')}
         </div>
@@ -2027,6 +2060,14 @@
       if (wrongBtn.dataset.locked === '1') openAuth('login', showWrongBook);
       else showWrongBook();
     });
+    const excludeLogin = $('#btnTrainingExcludeLogin');
+    if (excludeLogin) excludeLogin.addEventListener('click', () => openAuth('login', showTrainingSetup));
+    const excludeDone = $('#trainingExcludeDone');
+    if (excludeDone) excludeDone.addEventListener('change', () => {
+      prefs.excludeDone = excludeDone.checked;
+      saveTrainingPrefs(prefs);
+      showTrainingSetup();
+    });
     $$('[data-count]', app).forEach((btn) => btn.addEventListener('click', () => {
       prefs.count = Number(btn.getAttribute('data-count'));
       saveTrainingPrefs(prefs);
@@ -2034,7 +2075,7 @@
     }));
     const startBtn = $('#btnTrainingStart');
     if (startBtn) startBtn.addEventListener('click', () => {
-      const qs = buildTrainingQuestions(prefs.category, prefs.count, prefs.knowledgeCollection);
+      const qs = buildTrainingQuestions(prefs.category, prefs.count, prefs.knowledgeCollection, prefs.excludeDone);
       if (!qs.length) {
         startBtn.textContent = '这个模块暂时没有题目';
         startBtn.disabled = true;
@@ -2121,27 +2162,30 @@
     recentBaseList = fresh.concat(recentBaseList.filter((id) => !fresh.includes(id))).slice(0, 300);
     saveJson(K.recentBases, recentBaseList);
   }
-  function drawTrainingPool(pool, n, rand) {
-    if (!pool.length) return [];
+  function drawTrainingPool(pool, n, rand, excludeDone) {
+    const exclude = !!excludeDone && recordsEnabled();
+    const available = trainingBaseIdsForFilter(pool, exclude);
+    if (!available.length) return [];
     const recent = recentBaseSet();
-    const fresh = shuffleWith(pool.filter((id) => !recent.has(id)), rand);
-    const older = shuffleWith(pool.filter((id) => recent.has(id)), rand);
+    const fresh = shuffleWith(available.filter((id) => !recent.has(id)), rand);
+    const older = shuffleWith(available.filter((id) => recent.has(id)), rand);
     const picked = fresh.concat(older).slice(0, n);
     const out = [];
     for (const id of picked) {
-      const q = pickQuestionForBase(id, rand);
+      const q = pickQuestionForBase(id, rand, exclude ? (item) => !attemptedQuestionSet.has(item.id) : null);
       if (q) out.push(q);
     }
     addRecentBases(picked);
     return out;
   }
-  function buildTrainingQuestions(category, count, knowledgeCollection) {
+  function buildTrainingQuestions(category, count, knowledgeCollection, excludeDone) {
     const rand = rng(String(Date.now()) + '|' + Math.random());
     const n = Math.max(1, Number(count) || 20);
     const collection = knowledgeCollection || 'all';
+    const exclude = !!excludeDone && recordsEnabled();
     if (category === 'knowledge') {
       if (!bankPrefs.olympiad) return [];
-      return drawTrainingPool(knowledgeTrainingBaseIds(collection), n, rand);
+      return drawTrainingPool(knowledgeTrainingBaseIds(collection), n, rand, exclude);
     }
     if (category === 'wrong') {
       if (!recordsEnabled()) return [];
@@ -2153,22 +2197,22 @@
       if (bankPrefs.olympiad) banks.push('olympiad');
       if (!banks.length) return [];
       if (banks.length === 1) {
-        return drawTrainingPool(banks[0] === 'olympiad' ? knowledgeTrainingBaseIds(collection) : bankBaseIds(banks[0]), n, rand);
+        return drawTrainingPool(banks[0] === 'olympiad' ? knowledgeTrainingBaseIds(collection) : bankBaseIds(banks[0]), n, rand, exclude);
       }
       const first = Math.ceil(n / 2);
-      const imageQs = drawTrainingPool(imageBankBaseIds(), first, rand);
-      const olympiadQs = drawTrainingPool(knowledgeTrainingBaseIds(collection), n - first, rand);
+      const imageQs = drawTrainingPool(imageBankBaseIds(), first, rand, exclude);
+      const olympiadQs = drawTrainingPool(knowledgeTrainingBaseIds(collection), n - first, rand, exclude);
       const out = imageQs.concat(olympiadQs);
       if (out.length < n) {
         const missing = n - out.length;
-        const moreImage = imageQs.length ? drawTrainingPool(imageBankBaseIds(), missing, rand) : [];
-        const moreOlympiad = moreImage.length < missing ? drawTrainingPool(knowledgeTrainingBaseIds(collection), missing - moreImage.length, rand) : [];
+        const moreImage = imageQs.length ? drawTrainingPool(imageBankBaseIds(), missing, rand, exclude) : [];
+        const moreOlympiad = moreImage.length < missing ? drawTrainingPool(knowledgeTrainingBaseIds(collection), missing - moreImage.length, rand, exclude) : [];
         out.push(...moreImage, ...moreOlympiad);
       }
       return shuffleWith(out, rand).slice(0, n);
     }
     if (!bankPrefs.image) return [];
-    return drawTrainingPool(catalog[category] || [], n, rand);
+    return drawTrainingPool(catalog[category] || [], n, rand, exclude);
   }
 
   function startTraining(questions, category) {
@@ -3401,6 +3445,7 @@
       stats,
       wrongBook,
       wrongNotes,
+      attemptedQuestions,
       dailyRecords,
       towerBest,
       towerSave: loadJson(K.towerSave, null),
@@ -3424,6 +3469,14 @@
       }
       wrongNotes = notes;
     }
+    if (Array.isArray(data.attemptedQuestions)) {
+      const seen = new Set();
+      attemptedQuestions = data.attemptedQuestions.filter((id) => {
+        if (typeof id !== 'string' || !questionsById.has(id) || seen.has(id)) return false;
+        seen.add(id); return true;
+      }).slice(0, 6000);
+      attemptedQuestionSet = new Set(attemptedQuestions);
+    }
     if (data.dailyRecords && typeof data.dailyRecords === 'object') {
       // Keep local daily results that have not reached the cloud yet (e.g. browser reloaded
       // right after finishing). Remote wins when both sides have the same day|mode key.
@@ -3444,6 +3497,7 @@
     saveStats();
     saveJson(K.wrong, wrongBook);
     saveJson(K.wrongNotes, wrongNotes);
+    saveJson(K.attempted, attemptedQuestions);
     saveJson(K.daily, dailyRecords);
     saveJson(K.towerBest, towerBest);
     loadTowerSave();
@@ -3464,6 +3518,7 @@
   function scheduleCloudSave() {
     if (!onlineAuthAvailable() || !authUser) return;
     saveJson(K.wrongNotes, wrongNotes);
+    saveJson(K.attempted, attemptedQuestions);
     if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
     cloudSaveTimer = setTimeout(() => {
       cloudSaveTimer = null;
@@ -3486,11 +3541,14 @@
     stats = normalizeStats(null);
     wrongBook = [];
     wrongNotes = {};
+    attemptedQuestions = [];
+    attemptedQuestionSet = new Set();
     dailyRecords = {};
     towerBest = { bestFloor: 0 };
     saveStats();
     saveJson(K.wrong, wrongBook);
     saveJson(K.wrongNotes, wrongNotes);
+    saveJson(K.attempted, attemptedQuestions);
     saveJson(K.daily, dailyRecords);
     saveJson(K.towerBest, towerBest);
     LS.removeItem(K.towerSave);

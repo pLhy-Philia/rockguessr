@@ -657,6 +657,18 @@ img { max-width: 100%; display: block; }
 .wrongbook-entry:hover { background: var(--paper-2); }
 .wrongbook-entry-title { font-size: 16px; font-weight: 900; }
 .wrongbook-entry-count { color: var(--muted); font-size: 12px; font-weight: 800; }
+.training-exclude {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 9px; width: 100%;
+  margin-top: 10px; padding: 10px 13px; text-align: left;
+  border: 1.5px solid var(--hair); border-radius: 12px; background: var(--paper-2);
+  color: var(--ink); font-size: 14px; font-weight: 800; cursor: pointer;
+  box-shadow: var(--shadow);
+}
+.training-exclude input { width: 17px; height: 17px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.training-exclude em { margin-left: auto; color: var(--muted); font-size: 11px; font-style: normal; font-weight: 700; }
+.training-exclude:hover { border-color: #d6c4ad; }
+.training-exclude.locked { border-style: dashed; opacity: .72; }
+.training-exclude.locked:hover { opacity: 1; }
 .wrongbook-wrap { max-width: 860px; margin: 18px auto 0; display: grid; gap: 14px; }
 .wrongbook-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .wrongbook-toolbar #btnWrongToTraining { margin-right: auto; }
